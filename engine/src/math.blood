@@ -1,0 +1,112 @@
+/// Core deterministic DSP math, GBA DAC quantization, and wrapping PRNG utilities.
+namespace suborbitals_synth
+
+pub const DEFAULT_SR: u32 = 44100u32
+pub const PI_F32: f32 = 3.141592653589793
+pub const TAU_F32: f32 = 6.283185307179586
+
+pub const MAX_MODULES: u64 = 24
+pub const MAX_CABLES: u64 = 64
+pub const MAX_PARAMS: u64 = 8
+pub const MAX_PORTS: u64 = 4
+
+pub const MAX_PATTERNS: u64 = 8
+pub const MAX_TRACKS: u64 = 6
+pub const MAX_STEPS: u64 = 32
+pub const MAX_SONG_BARS: u64 = 32
+
+pub const SCOPE_LEN: u64 = 256
+pub const DELAY_BUF_LEN: u64 = 32768
+
+/// Safe f32 clamp that never traps on inverted bounds or NaN.
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if !std.f32.is_finite(x) { return lo }
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+/// Safe f32 linear interpolation.
+pub fn lerpf(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * clampf(t, 0.0, 1.0)
+}
+
+/// Wraps phase into [0.0, 1.0).
+pub fn wrap01(p: f32) -> f32 {
+    if !std.f32.is_finite(p) { return 0.0 }
+    let r = p - std.f32.floor(p)
+    if r < 0.0 { r + 1.0 } else if r >= 1.0 { 0.0 } else { r }
+}
+
+/// Converts MIDI note (69.0 = A4 = 440 Hz) to frequency in Hz.
+pub fn midi_to_hz(note: f32) -> f32 {
+    let clamped = clampf(note, 12.0, 127.0)
+    440.0 * std.f32.exp2((clamped - 69.0) * (1.0 / 12.0))
+}
+
+/// PolyBLEP antialiasing residual for band-limited pulse transitions.
+pub fn poly_blep(t: f32, dt: f32) -> f32 {
+    if dt <= 0.000001 { return 0.0 }
+    if t < dt {
+        let x = t / dt
+        x + x - x * x - 1.0
+    } else if t > 1.0 - dt {
+        let x = (t - 1.0) / dt
+        x * x + x + x + 1.0
+    } else {
+        0.0
+    }
+}
+
+/// Smooth soft-saturation clipper modeled after a driven GBA analog output stage.
+pub fn soft_clip(x: f32) -> f32 {
+    if !std.f32.is_finite(x) { return 0.0 }
+    std.f32.tanh(x)
+}
+
+/// Prevents subnormal float slowdown in IIR filter feedback loops.
+pub fn flush_denorm(x: f32) -> f32 {
+    if std.f32.abs(x) < 1.0e-18 { 0.0 } else { x }
+}
+
+/// Quantizes a [-1, 1] sample to `bits` linear DAC steps (authentic 4-bit PSG / 8-bit GBA DMA).
+pub fn quantize_bits(x: f32, bits: f32) -> f32 {
+    let b = clampf(bits, 2.0, 16.0)
+    if b >= 15.9 { return clampf(x, -1.0, 1.0) }
+    let levels = std.f32.exp2(b - 1.0)
+    let clamped = clampf(x, -1.0, 1.0)
+    std.f32.round(clamped * levels) / levels
+}
+
+/// Equal-power stereo panner (`pan` in [-1.0, +1.0]).
+pub fn pan_gains(pan: f32) -> (f32, f32) {
+    let p = clampf(pan, -1.0, 1.0)
+    let angle = (p + 1.0) * 0.25 * PI_F32
+    (std.f32.cos(angle), std.f32.sin(angle))
+}
+
+/// Deterministic 32-bit xorshift PRNG.
+@overflow(wrap)
+pub fn xorshift32(mut state: u32) -> u32 {
+    let x = if state == 0u32 { 0xA341316Cu32 } else { state }
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    state = x
+    x
+}
+
+/// Returns deterministic float in [0.0, 1.0).
+pub fn rand_unit(mut state: u32) -> f32 {
+    let r = xorshift32(mut state)
+    (r & 0x00FFFFFFu32).to_f32() * (1.0 / 16777216.0)
+}
+
+/// Returns deterministic float in [lo, hi].
+pub fn rand_range(mut state: u32, lo: f32, hi: f32) -> f32 {
+    lo + (hi - lo) * rand_unit(mut state)
+}
+
+/// Single-pole smoothing coefficient from time constant in milliseconds.
+pub fn exp_coeff_ms(ms: f32, sr: f32) -> f32 {
+    let t = clampf(ms, 0.2, 10000.0) * 0.001 * clampf(sr, 8000.0, 96000.0)
+    1.0 - std.f32.exp(-1.0 / t)
+}

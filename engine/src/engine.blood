@@ -1,0 +1,529 @@
+/// Unified `SynthEngine` combining the GBA Modular Patchbay, 6-Channel Pattern/Song Sequencer,
+/// Suborbitals SFX Lab, live oscilloscope telemetry, and offline RIFF/WAVE bounce renderer.
+namespace suborbitals_synth
+
+pub struct SynthEngine {
+    sample_rate: u32
+    rack: ModularRack
+    seq: Sequencer
+    sfx: SfxEngine
+    gba_synth: GbaNoiseSynth
+    samples: SampleBank
+    // Live keyboard state
+    key_note: f32
+    key_gate: bool
+    key_vel: f32
+    // Keyboard target: 0 = Modular Patch Rack, 1..6 = GBA Composer Channel (CH1..CH6), 7 = Pitched SFX, 8 = Active User Sample, 9 = Dedicated GBA Noise Synth
+    key_target: u32
+    // Routing & master
+    rack_audible: bool
+    seq_audible: bool
+    master_gain: f32
+    // Live scope & metering
+    scope: [f32; 256]
+    scope_pos: u64
+    peak_l: f32
+    peak_r: f32
+    raw_peak_l: f32
+    raw_peak_r: f32
+    // Last offline rendered WAV bytes (for Wasm export & CLI)
+    last_wav: Vec<u8>
+}
+
+pub fn SynthEngine.new(sample_rate: u32) -> SynthEngine {
+    let sr = if sample_rate < 8000u32 || sample_rate > 96000u32 { DEFAULT_SR } else { sample_rate }
+    let rack = ModularRack.new()
+    load_factory_patch(mut rack, 0u32)
+    let seq = Sequencer.new()
+    load_factory_song(mut seq, 0u32)
+    SynthEngine {
+        sample_rate: sr
+        rack: rack
+        seq: seq
+        sfx: SfxEngine.new()
+        gba_synth: GbaNoiseSynth.new()
+        samples: SampleBank.new()
+        key_note: 62.0
+        key_gate: false
+        key_vel: 0.85
+        key_target: 0u32
+        rack_audible: true
+        seq_audible: true
+        master_gain: 0.90
+        scope: [0.0; 256]
+        scope_pos: 0
+        peak_l: 0.0
+        peak_r: 0.0
+        raw_peak_l: 0.0
+        raw_peak_r: 0.0
+        last_wav: []
+    }
+}
+
+pub fn SynthEngine.panic(mut e: SynthEngine) {
+    e.key_gate = false
+    e.seq.playing = false
+    e.seq.silence_all()
+    e.sfx.active = false
+    e.gba_synth.silence()
+    e.samples.audition.active = false
+    e.samples.audition_gate = false
+    for i in 0..MAX_MODULES {
+        if e.rack.modules[i].active {
+            e.rack.modules[i].prev_gate = false
+            e.rack.modules[i].quick_env = 0.0
+            e.rack.modules[i].adsr.stage = 0u32
+            e.rack.modules[i].adsr.level = 0.0
+            e.rack.modules[i].noise.env = 0.0
+            e.rack.modules[i].dma.env = 0.0
+            e.rack.modules[i].smp.active = false
+            e.rack.modules[i].flt.reset()
+        }
+    }
+}
+
+pub fn SynthEngine.set_key_target(mut e: SynthEngine, target: u32) {
+    let clamped = if target > 9u32 { 0u32 } else { target }
+    if clamped != e.key_target {
+        e.key_gate = false
+        e.samples.audition_gate = false
+        e.gba_synth.note_off()
+        e.key_target = clamped
+    }
+}
+
+pub fn SynthEngine.note_on(mut e: SynthEngine, note: f32, velocity: f32) {
+    let n = clampf(note, 24.0, 108.0)
+    let v = clampf(velocity, 0.05, 1.25)
+    e.key_note = n
+    e.key_vel = v
+    e.key_gate = true
+
+    // Target 9: Dedicated GBA Hardware Noise & Sound Synthesizer!
+    if e.key_target == 9u32 {
+        e.gba_synth.note_on(n, v)
+        return
+    }
+
+    // Target 8: Chromatically pitched User GBA Sample Bank audition!
+    if e.key_target == 8u32 {
+        let cur = e.samples.active_slot
+        e.samples.trigger_audition(cur, n, v)
+        return
+    }
+
+    // Target 7: Chromatically pitched SFX preview!
+    if e.key_target == 7u32 {
+        let saved = e.sfx.params.base_note
+        e.sfx.params.base_note = n
+        e.sfx.trigger(e.sample_rate.to_f32())
+        e.sfx.params.base_note = saved
+        return
+    }
+
+    // Target 1..6: Direct audition of the selected GBA Composer channel (unless that channel is linked to Modular Patch!)
+    if e.key_target >= 1u32 && e.key_target <= 6u32 {
+        let ti = (e.key_target - 1u32).to_u64()
+        let use_rack = e.seq.tracks[ti].rack_link
+        if !use_rack {
+            e.seq.tracks[ti].note_midi = n
+            e.seq.tracks[ti].note_hz = midi_to_hz(n)
+            e.seq.tracks[ti].vel_gain = v
+            e.seq.tracks[ti].gate = true
+            e.seq.tracks[ti].gate_samples_left = e.sample_rate.to_u64() * 8
+            e.seq.tracks[ti].fx_cmd = 0u8
+            e.seq.tracks[ti].fx_val = 0u8
+            e.seq.tracks[ti].fx_pitch_off = 0.0
+            e.seq.tracks[ti].fx_has_pan = false
+            e.seq.tracks[ti].table_vol_mul = 1.0
+            e.seq.tracks[ti].table_pitch_st = 0.0
+            e.seq.tracks[ti].table_shape_ov = 255u8
+            if e.seq.tracks[ti].default_table < MAX_TABLES.to_u8() {
+                e.seq.tracks[ti].table_id = e.seq.tracks[ti].default_table
+                e.seq.tracks[ti].table_row = 0u8
+            } else {
+                e.seq.tracks[ti].table_id = 255u8
+            }
+            if ti == 0 || ti == 1 { e.seq.tracks[ti].pulse.trigger(); e.seq.tracks[ti].adsr.retrigger() }
+            else if ti == 2 { e.seq.tracks[ti].adsr.retrigger() }
+            else if ti == 3 { e.seq.tracks[ti].noise.trigger() }
+            else {
+                let vm = clampf(e.seq.tracks[ti].p0, 0.0, 13.0).to_u32()
+                if vm >= 6u32 {
+                    let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                    e.seq.tracks[ti].smp.trigger(e.samples.slots[s_idx])
+                } else {
+                    e.seq.tracks[ti].dma.trigger()
+                }
+            }
+            return
+        }
+    }
+
+    // Target 0 (or CH1 when linked to Patch): Retrigger Modular Rack envelopes & voices
+    for i in 0..MAX_MODULES {
+        if e.rack.modules[i].active {
+            let k = e.rack.modules[i].kind
+            if k == MOD_ADSR { e.rack.modules[i].adsr.retrigger() }
+            else if k == MOD_PULSE1 || k == MOD_PULSE2 { e.rack.modules[i].pulse.trigger() }
+            else if k == MOD_NOISE { e.rack.modules[i].noise.trigger() }
+            else if k == MOD_DMA_PCM {
+                let vm = clampf(e.rack.modules[i].params[0], 0.0, 13.0).to_u32()
+                if vm >= 6u32 {
+                    let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                    e.rack.modules[i].smp.trigger(e.samples.slots[s_idx])
+                } else {
+                    e.rack.modules[i].dma.trigger()
+                }
+            }
+        }
+    }
+}
+
+pub fn SynthEngine.note_off(mut e: SynthEngine, note: f32) {
+    if std.f32.abs(e.key_note - note) < 0.5 || note < 0.0 {
+        e.key_gate = false
+        e.samples.audition_gate = false
+        e.gba_synth.note_off()
+        if e.key_target >= 1u32 && e.key_target <= 6u32 {
+            let ti = (e.key_target - 1u32).to_u64()
+            if !e.seq.playing {
+                e.seq.tracks[ti].gate = false
+                e.seq.tracks[ti].gate_samples_left = 0
+            }
+        }
+    }
+}
+
+/// Renders one stereo audio frame across Sequencer + Modular Rack + SFX Lab + Sample Audition.
+pub fn SynthEngine.step_frame(mut e: SynthEngine, sr: f32) -> (f32, f32) {
+    let (seq_l, seq_r) = if e.seq_audible {
+        e.seq.step_frame(e.samples, sr)
+    } else {
+        (0.0f32, 0.0f32)
+    }
+
+    // Modular rack responds to keyboard when targeting Patch (0) or a rack-linked channel,
+    // or follows whichever sequencer Track (0..5) has `rack_link` enabled during playback/preview!
+    let any_solo: bool = false
+    for t in 0..MAX_TRACKS {
+        if e.seq.tracks[t].solo { any_solo = true }
+    }
+    let linked_trk_i = e.seq.rack_linked_track()
+    let has_link = linked_trk_i >= 0i32
+    let rt: u64 = if has_link { linked_trk_i.to_u64() } else { 0u64 }
+    let rt_audible = if has_link {
+        if any_solo { e.seq.tracks[rt].solo && !e.seq.tracks[rt].mute } else { !e.seq.tracks[rt].mute }
+    } else {
+        true
+    }
+
+    let key_drives_rack = e.key_gate && (e.key_target == 0u32 || (has_link && e.key_target == (rt.to_u32() + 1u32)))
+    let use_seq_rack = has_link && (e.seq.playing || e.seq.rack_gate) && !key_drives_rack
+
+    // Retrigger Modular ADSR & voice oscillators cleanly on sequential sequencer notes!
+    if e.seq.rack_retrig {
+        e.seq.rack_retrig = false
+        if use_seq_rack && rt_audible {
+            for i in 0..MAX_MODULES {
+                if e.rack.modules[i].active {
+                    let k = e.rack.modules[i].kind
+                    if k == MOD_ADSR { e.rack.modules[i].adsr.retrigger() }
+                    else if k == MOD_PULSE1 || k == MOD_PULSE2 { e.rack.modules[i].pulse.trigger() }
+                    else if k == MOD_NOISE { e.rack.modules[i].noise.trigger() }
+                    else if k == MOD_DMA_PCM {
+                        let vm = clampf(e.rack.modules[i].params[0], 0.0, 13.0).to_u32()
+                        if vm >= 6u32 {
+                            let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                            e.rack.modules[i].smp.trigger(e.samples.slots[s_idx])
+                        } else {
+                            e.rack.modules[i].dma.trigger()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let r_note = if use_seq_rack { e.seq.rack_note } else { e.key_note }
+    let r_gate = if use_seq_rack { e.seq.rack_gate && rt_audible } else { key_drives_rack }
+    let r_vel = if use_seq_rack { e.seq.rack_vel } else { e.key_vel }
+    let rack_transport = if e.key_target == 0u32 { e.seq.playing } else { use_seq_rack && e.seq.playing }
+
+    let (rack_l_raw, rack_r_raw) = if e.rack_audible || use_seq_rack {
+        e.rack.step_frame(r_note, r_gate, r_vel, e.seq.bpm, rack_transport, e.samples, sr)
+    } else {
+        (0.0f32, 0.0f32)
+    }
+    let rack_scale: f32 = if use_seq_rack {
+        if rt_audible { e.seq.tracks[rt].volume * 0.72 } else { 0.0 }
+    } else {
+        1.0
+    }
+    let rack_l = rack_l_raw * rack_scale
+    let rack_r = rack_r_raw * rack_scale
+
+    if has_link {
+        let rl_abs = clampf(std.f32.abs(rack_l), 0.0, 1.5)
+        let rr_abs = clampf(std.f32.abs(rack_r), 0.0, 1.5)
+        e.seq.tracks[rt].live_l = if rl_abs > e.seq.tracks[rt].live_l { rl_abs } else { flush_denorm(e.seq.tracks[rt].live_l * 0.999) }
+        e.seq.tracks[rt].live_r = if rr_abs > e.seq.tracks[rt].live_r { rr_abs } else { flush_denorm(e.seq.tracks[rt].live_r * 0.999) }
+        let rmag = if rl_abs > rr_abs { rl_abs } else { rr_abs }
+        e.seq.tracks[rt].live_level = if rmag > e.seq.tracks[rt].live_level { rmag } else { flush_denorm(e.seq.tracks[rt].live_level * 0.999) }
+    }
+
+    let (sfx_l, sfx_r) = e.sfx.step_frame(sr)
+    let (gs_l, gs_r) = e.gba_synth.step_frame(sr)
+    let smp_v = e.samples.step_audition(sr)
+
+    let pre_l = (seq_l + rack_l + sfx_l + gs_l + smp_v) * e.master_gain
+    let pre_r = (seq_r + rack_r + sfx_r + gs_r + smp_v) * e.master_gain
+    let sum_l = soft_clip(pre_l)
+    let sum_r = soft_clip(pre_r)
+
+    // Update live oscilloscope ring buffer & decaying peak meters (both post-clip & pre-clip)
+    let mono = (sum_l + sum_r) * 0.5
+    e.scope[e.scope_pos] = mono
+    e.scope_pos = (e.scope_pos + 1) & (SCOPE_LEN - 1)
+
+    let al = std.f32.abs(sum_l)
+    let ar = std.f32.abs(sum_r)
+    let ral = std.f32.abs(pre_l)
+    let rar = std.f32.abs(pre_r)
+    e.peak_l = if al > e.peak_l { al } else { e.peak_l * 0.9992 }
+    e.peak_r = if ar > e.peak_r { ar } else { e.peak_r * 0.9992 }
+    e.raw_peak_l = if ral > e.raw_peak_l { ral } else { e.raw_peak_l * 0.9992 }
+    e.raw_peak_r = if rar > e.raw_peak_r { rar } else { e.raw_peak_r * 0.9992 }
+
+    (sum_l, sum_r)
+}
+
+/// Fills an interleaved stereo float buffer `[L0, R0, L1, R1, ...]` and returns frame count.
+pub fn SynthEngine.render_block(mut e: SynthEngine, mut out_interleaved: [f32]) -> u32 {
+    let frames = out_interleaved.len() / 2
+    let sr = e.sample_rate.to_f32()
+    for i in 0..frames {
+        let (l, r) = e.step_frame(sr)
+        out_interleaved[i * 2] = l
+        out_interleaved[i * 2 + 1] = r
+    }
+    frames.to_u32()
+}
+
+/// Renders an offline SFX WAV completely isolated from live playback state!
+pub fn render_sfx_to_wav(params: SfxParams, sr: u32, stereo: bool) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { DEFAULT_SR } else { sr }
+    let rate_f = rate.to_f32()
+    let sfx = SfxEngine.new()
+    sfx.params = params
+    sfx.trigger(rate_f)
+
+    let dur_ms = clampf(params.duration_ms, 50.0, 2500.0) + 90.0
+    let frames = (dur_ms * 0.001 * rate_f).to_u64()
+    let clamped_frames = if frames < 512 { 512 } else if frames > 264600 { 264600 } else { frames }
+    let pcm: Vec<f32> = Vec.filled(clamped_frames * 2, 0.0)
+
+    for i in 0..clamped_frames {
+        let (l, r) = sfx.step_frame(rate_f)
+        // Smooth 3ms end fade-out so Godot one-shots never click at tail end
+        let tail_samps: u64 = (rate / 300u32).to_u64()
+        let fade: f32 = if i + tail_samps >= clamped_frames && tail_samps > 0 {
+            (clamped_frames - i).to_f32() / tail_samps.to_f32()
+        } else {
+            1.0
+        }
+        pcm[i * 2] = l * fade
+        pcm[i * 2 + 1] = r * fade
+    }
+
+    encode_wav_pcm16(pcm, rate, stereo, false)
+}
+
+/// Offline-renders either the Active Pattern (mode=1) or Full Song (mode=2) as a sample-accurate
+/// seamless loop WAV (including pre-roll bar so echo tails wrap seamlessly across the loop boundary!).
+pub fn SynthEngine.render_music_to_wav(
+    e: SynthEngine,
+    song_mode: bool,
+    sr: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { DEFAULT_SR } else { sr }
+    let rate_f = rate.to_f32()
+
+    // Clone sequencer & rack cleanly so offline bounce never disturbs live playback!
+    let seq = e.seq.clone()
+    let rack = e.rack.clone()
+    seq.silence_all()
+    seq.reset_playhead()
+    seq.playing = true
+    seq.song_mode = song_mode
+    seq.loop_enabled = true
+
+    let steps_per_bar = if seq.step_count < 4u32 { 4u32 } else if seq.step_count > 32u32 { 32u32 } else { seq.step_count }
+    let bars = if song_mode {
+        if seq.song_len == 0u32 { 1u32 } else if seq.song_len > 32u32 { 32u32 } else { seq.song_len }
+    } else {
+        1u32
+    }
+    let step_samps_avg = (60.0 / clampf(seq.bpm, 40.0, 240.0).to_f64()) * 0.25 * rate.to_f64()
+    let bar_frames = (step_samps_avg * steps_per_bar.to_f64() + 0.5).to_u64()
+    let total_frames = bar_frames * bars.to_u64()
+    // Cap at 60 seconds (~2.6M frames at 44.1kHz) to keep Wasm memory safe
+    let max_frames: u64 = rate.to_u64() * 60
+    let cap_frames = if total_frames > max_frames { max_frames } else if total_frames < 512 { 512 } else { total_frames }
+
+    let rt_i = seq.rack_linked_track()
+    let has_rack = rt_i >= 0i32
+    let rt_u: u64 = if has_rack { rt_i.to_u64() } else { 0u64 }
+
+    // Pre-roll 1 bar when loop chunk is requested so delay/echo tail seamlessly wraps into bar 0!
+    if add_loop_chunk && bar_frames > 0 && bar_frames < max_frames {
+        for _ in 0..bar_frames {
+            let _ = seq.step_frame(e.samples, rate_f)
+            if has_rack {
+                let _ = rack.step_frame(seq.rack_note, seq.rack_gate, seq.rack_vel, seq.bpm, true, e.samples, rate_f)
+            }
+        }
+        seq.reset_playhead()
+        seq.playing = true
+    }
+
+    let pcm: Vec<f32> = Vec.filled(cap_frames * 2, 0.0)
+    for i in 0..cap_frames {
+        let (sl, srr) = seq.step_frame(e.samples, rate_f)
+        let (rl, rr) = if has_rack && !seq.tracks[rt_u].mute {
+            let (rl0, rr0) = rack.step_frame(seq.rack_note, seq.rack_gate, seq.rack_vel, seq.bpm, true, e.samples, rate_f)
+            let sc = seq.tracks[rt_u].volume * 0.72
+            (rl0 * sc, rr0 * sc)
+        } else {
+            (0.0f32, 0.0f32)
+        }
+        pcm[i * 2] = soft_clip((sl + rl) * e.master_gain)
+        pcm[i * 2 + 1] = soft_clip((srr + rr) * e.master_gain)
+    }
+
+    encode_wav_pcm16(pcm, rate, stereo, add_loop_chunk)
+}
+
+/// Offline-renders a 2-second note/arp bounce of the current Modular Patchbay rack.
+pub fn SynthEngine.render_rack_to_wav(
+    e: SynthEngine,
+    midi_note: u32,
+    sr: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { DEFAULT_SR } else { sr }
+    let rate_f = rate.to_f32()
+    let rack = e.rack.clone()
+
+    let note_f = clampf(midi_note.to_f32(), 24.0, 108.0)
+    // Exact 1-bar duration at current BPM (4 beats) for seamless loop or one-shot pad sample
+    let frames_raw = ((60.0 / clampf(e.seq.bpm, 40.0, 240.0).to_f64()) * 4.0 * rate.to_f64() + 0.5).to_u64()
+    let frames = if frames_raw < 4096 { 4096 } else if frames_raw > rate.to_u64() * 8 { rate.to_u64() * 8 } else { frames_raw }
+    let gate_off_at = if add_loop_chunk { frames } else { frames * 3 / 4 }
+
+    let pcm: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    for i in 0..frames {
+        let gate = i < gate_off_at
+        let (l, r) = rack.step_frame(note_f, gate, 0.9, e.seq.bpm, add_loop_chunk, e.samples, rate_f)
+        pcm[i * 2] = soft_clip(l * e.master_gain)
+        pcm[i * 2 + 1] = soft_clip(r * e.master_gain)
+    }
+    encode_wav_pcm16(pcm, rate, stereo, add_loop_chunk)
+}
+
+/// Offline-renders a single isolated GBA track stem (0..5) for split-track Godot/DAW export.
+pub fn SynthEngine.render_stem_to_wav(
+    e: SynthEngine,
+    track_idx: u32,
+    song_mode: bool,
+    sr: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { DEFAULT_SR } else { sr }
+    let rate_f = rate.to_f32()
+    let ti = (track_idx % MAX_TRACKS.to_u32()).to_u64()
+
+    let seq = e.seq.clone()
+    let rack = e.rack.clone()
+    seq.silence_all()
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t].mute = t != ti
+        seq.tracks[t].solo = false
+    }
+    seq.reset_playhead()
+    seq.playing = true
+    seq.song_mode = song_mode
+    seq.loop_enabled = true
+
+    let steps_per_bar = if seq.step_count < 4u32 { 4u32 } else if seq.step_count > 32u32 { 32u32 } else { seq.step_count }
+    let bars = if song_mode {
+        if seq.song_len == 0u32 { 1u32 } else if seq.song_len > 32u32 { 32u32 } else { seq.song_len }
+    } else {
+        1u32
+    }
+    let step_samps_avg = (60.0 / clampf(seq.bpm, 40.0, 240.0).to_f64()) * 0.25 * rate.to_f64()
+    let bar_frames = (step_samps_avg * steps_per_bar.to_f64() + 0.5).to_u64()
+    let total_frames = bar_frames * bars.to_u64()
+    let max_frames: u64 = rate.to_u64() * 60
+    let cap_frames = if total_frames > max_frames { max_frames } else if total_frames < 512 { 512 } else { total_frames }
+    let use_rack = seq.tracks[ti].rack_link
+
+    if add_loop_chunk && bar_frames > 0 && bar_frames < max_frames {
+        for _ in 0..bar_frames {
+            let _ = seq.step_frame(e.samples, rate_f)
+            if use_rack {
+                let _ = rack.step_frame(seq.rack_note, seq.rack_gate, seq.rack_vel, seq.bpm, true, e.samples, rate_f)
+            }
+        }
+        seq.reset_playhead()
+        seq.playing = true
+    }
+
+    let pcm: Vec<f32> = Vec.filled(cap_frames * 2, 0.0)
+    for i in 0..cap_frames {
+        let (sl, srr) = seq.step_frame(e.samples, rate_f)
+        let (rl, rr) = if use_rack {
+            let (rl0, rr0) = rack.step_frame(seq.rack_note, seq.rack_gate, seq.rack_vel, seq.bpm, true, e.samples, rate_f)
+            let sc = seq.tracks[ti].volume * 0.72
+            (rl0 * sc, rr0 * sc)
+        } else {
+            (0.0f32, 0.0f32)
+        }
+        pcm[i * 2] = soft_clip((sl + rl) * e.master_gain)
+        pcm[i * 2 + 1] = soft_clip((srr + rr) * e.master_gain)
+    }
+    encode_wav_pcm16(pcm, rate, stereo, add_loop_chunk)
+}
+
+/// Prepares a WAV export inside `e.last_wav` and returns its byte size.
+/// `mode`: 0=SFX Lab, 1=Active Pattern Loop, 2=Full Song, 3=Modular Rack Bounce, 4=User Sample Slot, 5=Single Track Stem, 6=Dedicated GBA Synth.
+pub fn SynthEngine.prepare_wav(
+    mut e: SynthEngine,
+    mode: u32,
+    sr: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+    note_or_arg: u32,
+) -> u32 {
+    e.last_wav = match mode {
+        0u32 => render_sfx_to_wav(e.sfx.params, sr, stereo)
+        1u32 => e.render_music_to_wav(false, sr, stereo, add_loop_chunk)
+        2u32 => e.render_music_to_wav(true, sr, stereo, add_loop_chunk)
+        3u32 => e.render_rack_to_wav(if note_or_arg == 0u32 { 62u32 } else { note_or_arg }, sr, stereo, add_loop_chunk)
+        4u32 => {
+            let idx = (note_or_arg % MAX_USER_SAMPLES.to_u32()).to_u64()
+            render_sample_to_wav(e.samples.slots[idx], sr, stereo, add_loop_chunk)
+        }
+        6u32 => render_gba_synth_to_wav(e.gba_synth, sr, stereo, note_or_arg)
+        _ => {
+            let trk = note_or_arg & 255u32
+            let is_song = (note_or_arg >> 8u32) != 0u32
+            e.render_stem_to_wav(trk, is_song, sr, stereo, add_loop_chunk)
+        }
+    }
+    e.last_wav.len().to_u32()
+}

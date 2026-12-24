@@ -1,0 +1,631 @@
+/// Authentic Game Boy Advance (AGB-001) sound synthesis primitives:
+/// - DMG/GBC 4-channel PSG: Pulse 1 (Duty + Sweep), Pulse 2 (Duty + Arp),
+///   Wave RAM (32-step x 4-bit editable wavetable), and LFSR Noise (15-bit white / 7-bit metallic).
+/// - GBA Direct Sound 8-bit DMA voice generator (Kick, Snare, Hat, Sub Bass, 2-Op FM Bell, Retro Brass).
+/// - Modular building blocks: GBA 4-bit/Smooth ADSR, LFO, State-Variable Filter, GBA DAC Crusher.
+namespace suborbitals_synth
+
+// ── 1. DMG / GBA Pulse Oscillator (CH1 Sweep / CH2 Arp) ───────────────────────────────────────
+
+@derive(Copy)
+pub struct PulseOsc {
+    phase: f32 = 0.0
+    sweep_elapsed: f32 = 0.0
+    arp_phase: f32 = 0.0
+    arp_step: u32 = 0u32
+}
+
+pub fn PulseOsc.new() -> PulseOsc {
+    PulseOsc {}
+}
+
+pub fn PulseOsc.trigger(mut osc: PulseOsc) {
+    osc.sweep_elapsed = 0.0
+    osc.arp_phase = 0.0
+    osc.arp_step = 0u32
+}
+
+/// Maps GBA hardware duty index (0..3) to pulse width.
+pub fn duty_width(duty_idx: u32) -> f32 {
+    match duty_idx & 3u32 {
+        0u32 => 0.125
+        1u32 => 0.250
+        2u32 => 0.500
+        _ => 0.750
+    }
+}
+
+/// Returns semitone offset for 3-note tracker arpeggiator (mode 0..6, step 0..2).
+pub fn arp_semitone(mode: u32, step: u32) -> f32 {
+    let s = step % 3u32
+    if s == 0u32 { return 0.0 }
+    match mode {
+        1u32 => if s == 1u32 { 4.0 } else { 7.0 }      // Major triad
+        2u32 => if s == 1u32 { 3.0 } else { 7.0 }      // Minor triad
+        3u32 => if s == 1u32 { 12.0 } else { 24.0 }    // Octave climb
+        4u32 => if s == 1u32 { 7.0 } else { 12.0 }     // Power fifth + octave
+        5u32 => if s == 1u32 { 5.0 } else { 7.0 }      // Sus4 sci-fi
+        6u32 => if s == 1u32 { 3.0 } else { 6.0 }      // Diminished tension
+        _ => 0.0
+    }
+}
+
+/// Renders one pulse sample with optional pitch sweep, 3-note arpeggiator, PWM CV, and raw GBA grit.
+pub fn PulseOsc.step(
+    mut osc: PulseOsc,
+    base_hz: f32,
+    duty_idx: u32,
+    pwm_cv: f32,
+    sweep_st: f32,
+    sweep_ms: f32,
+    arp_mode: u32,
+    arp_hz: f32,
+    raw_gba: f32,
+    sr: f32,
+) -> f32 {
+    // Hardware pitch sweep envelope
+    let sweep_mul: f32 = 1.0
+    if std.f32.abs(sweep_st) > 0.05 && sweep_ms > 1.0 {
+        let dur_s = clampf(sweep_ms, 5.0, 3000.0) * 0.001
+        let t = clampf(osc.sweep_elapsed / dur_s, 0.0, 1.0)
+        osc.sweep_elapsed = osc.sweep_elapsed + (1.0 / sr)
+        let st = sweep_st * t
+        sweep_mul = std.f32.exp2(st * (1.0 / 12.0))
+    }
+
+    // Hardware 60Hz-style tracker arpeggio
+    let arp_mul: f32 = 1.0
+    if arp_mode > 0u32 && arp_hz > 0.5 {
+        osc.arp_phase = osc.arp_phase + clampf(arp_hz, 1.0, 120.0) / sr
+        while osc.arp_phase >= 1.0 {
+            osc.arp_phase = osc.arp_phase - 1.0
+            osc.arp_step = (osc.arp_step + 1u32) % 3u32
+        }
+        let st = arp_semitone(arp_mode, osc.arp_step)
+        arp_mul = std.f32.exp2(st * (1.0 / 12.0))
+    }
+
+    let freq = clampf(base_hz * sweep_mul * arp_mul, 18.0, sr * 0.44)
+    let dt = clampf(freq / sr, 0.00001, 0.45)
+    let w = clampf(duty_width(duty_idx) + pwm_cv * 0.35, 0.06, 0.94)
+    let t = osc.phase
+    osc.phase = wrap01(t + dt)
+
+    // Zero-DC pulse levels
+    let naive = if t < w { 2.0 * (1.0 - w) } else { -2.0 * w }
+    let t2 = if t < w { t - w + 1.0 } else { t - w }
+    let blep = naive + poly_blep(t, dt) - poly_blep(t2, dt)
+    let raw = quantize_bits(naive, 4.0)
+    lerpf(blep, raw, clampf(raw_gba, 0.0, 1.0)) * 0.65
+}
+
+// ── 2. GBA CH3 Programmable 32-Step 4-Bit Wave RAM Oscillator ─────────────────────────────────
+
+@derive(Copy)
+pub struct WaveRamOsc {
+    phase: f32 = 0.0
+    sub_phase: f32 = 0.0
+    ram: [u8; 32] = [
+        0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8,
+        8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,
+        15u8, 14u8, 13u8, 12u8, 11u8, 10u8, 9u8, 8u8,
+        7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8, 0u8,
+    ]
+}
+
+/// Returns one of 8 iconic GBA 32-step 4-bit waveforms (each value in 0..15).
+pub fn wave_ram_preset(preset: u32) -> [u8; 32] {
+    match preset % 8u32 {
+        // 0: Authentic 4-bit staircase triangle
+        0u32 => [
+            0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8,
+            8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,
+            15u8, 14u8, 13u8, 12u8, 11u8, 10u8, 9u8, 8u8,
+            7u8, 6u8, 5u8, 4u8, 3u8, 2u8, 1u8, 0u8,
+        ]
+        // 1: Crunchy 4-bit sawtooth
+        1u32 => [
+            0u8, 0u8, 1u8, 1u8, 2u8, 2u8, 3u8, 3u8,
+            4u8, 4u8, 5u8, 5u8, 6u8, 6u8, 7u8, 7u8,
+            8u8, 8u8, 9u8, 9u8, 10u8, 10u8, 11u8, 11u8,
+            12u8, 12u8, 13u8, 13u8, 14u8, 14u8, 15u8, 15u8,
+        ]
+        // 2: Orbital Organ (fundamental + 2nd + 3rd harmonic)
+        2u32 => [
+            8u8, 12u8, 15u8, 14u8, 11u8, 10u8, 12u8, 14u8,
+            13u8, 9u8, 5u8, 4u8, 6u8, 8u8, 7u8, 4u8,
+            1u8, 0u8, 2u8, 5u8, 7u8, 6u8, 3u8, 1u8,
+            2u8, 5u8, 9u8, 11u8, 10u8, 7u8, 5u8, 6u8,
+        ]
+        // 3: Sub Bass Pulse (punchy low-end)
+        3u32 => [
+            15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 15u8, 14u8,
+            12u8, 10u8, 8u8, 6u8, 3u8, 1u8, 0u8, 0u8,
+            0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8,
+            3u8, 5u8, 7u8, 9u8, 11u8, 13u8, 14u8, 15u8,
+        ]
+        // 4: 4-bit quantized Sine
+        4u32 => [
+            8u8, 9u8, 11u8, 12u8, 13u8, 14u8, 15u8, 15u8,
+            15u8, 15u8, 15u8, 14u8, 13u8, 12u8, 11u8, 9u8,
+            8u8, 6u8, 4u8, 3u8, 2u8, 1u8, 0u8, 0u8,
+            0u8, 0u8, 0u8, 1u8, 2u8, 3u8, 4u8, 6u8,
+        ]
+        // 5: Metallic FM wave (sci-fi telemetry)
+        5u32 => [
+            8u8, 15u8, 12u8, 3u8, 1u8, 11u8, 15u8, 7u8,
+            0u8, 6u8, 14u8, 10u8, 2u8, 4u8, 12u8, 14u8,
+            7u8, 1u8, 4u8, 12u8, 13u8, 5u8, 0u8, 5u8,
+            13u8, 11u8, 3u8, 1u8, 8u8, 14u8, 9u8, 4u8,
+        ]
+        // 6: Resonant Sync Lead
+        6u32 => [
+            15u8, 13u8, 9u8, 4u8, 1u8, 3u8, 9u8, 14u8,
+            12u8, 6u8, 1u8, 2u8, 8u8, 13u8, 10u8, 4u8,
+            0u8, 2u8, 7u8, 11u8, 8u8, 3u8, 1u8, 5u8,
+            10u8, 9u8, 4u8, 2u8, 6u8, 10u8, 12u8, 14u8,
+        ]
+        // 7: Choir / Pad Formant (Golden Sun / Metroid Fusion style)
+        _ => [
+            8u8, 11u8, 14u8, 15u8, 13u8, 9u8, 6u8, 8u8,
+            11u8, 12u8, 10u8, 7u8, 5u8, 6u8, 8u8, 9u8,
+            8u8, 6u8, 5u8, 7u8, 10u8, 11u8, 8u8, 4u8,
+            1u8, 0u8, 2u8, 5u8, 7u8, 6u8, 5u8, 6u8,
+        ]
+    }
+}
+
+pub fn WaveRamOsc.new(preset: u32) -> WaveRamOsc {
+    WaveRamOsc { phase: 0.0, sub_phase: 0.0, ram: wave_ram_preset(preset) }
+}
+
+pub fn WaveRamOsc.load_preset(mut osc: WaveRamOsc, preset: u32) {
+    osc.ram = wave_ram_preset(preset)
+}
+
+pub fn WaveRamOsc.set_sample(mut osc: WaveRamOsc, idx: u64, val: u8) {
+    if idx < 32 {
+        osc.ram[idx] = if val > 15u8 { 15u8 } else { val }
+    }
+}
+
+/// LSDJ Synth-screen inspired Wave RAM transforms:
+/// 0=Invert, 1=ShiftLeft, 2=Smooth, 3=Clip/Drive, 4=Mutate4Bit
+pub fn WaveRamOsc.apply_op(mut osc: WaveRamOsc, op: u32, seed: u32) {
+    if op == 0u32 {
+        for i in 0..32 { osc.ram[i] = 15u8 - (osc.ram[i] & 15u8) }
+    } else if op == 1u32 {
+        let first = osc.ram[0]
+        for i in 0..31 { osc.ram[i] = osc.ram[i + 1] }
+        osc.ram[31] = first
+    } else if op == 2u32 {
+        let copy = osc.ram
+        for i in 0..32 {
+            let prev = copy[(i + 31) & 31].to_u32()
+            let cur = copy[i].to_u32()
+            let next = copy[(i + 1) & 31].to_u32()
+            osc.ram[i] = ((prev + cur * 2u32 + next) / 4u32).to_u8()
+        }
+    } else if op == 3u32 {
+        for i in 0..32 {
+            let centered = osc.ram[i].to_i32() - 8i32
+            let boosted = centered * 2i32 + 8i32
+            osc.ram[i] = if boosted < 0i32 { 0u8 } else if boosted > 15i32 { 15u8 } else { boosted.to_u8() }
+        }
+    } else {
+        let rng = if seed == 0u32 { 0x517CC1B7u32 } else { seed }
+        for i in 0..32 {
+            let r = xorshift32(mut rng)
+            let cur = osc.ram[i].to_i32()
+            let delta = (r % 5u32).to_i32() - 2i32
+            let next = cur + delta
+            osc.ram[i] = if next < 0i32 { 0u8 } else if next > 15i32 { 15u8 } else { next.to_u8() }
+        }
+    }
+}
+
+pub fn WaveRamOsc.step(mut osc: WaveRamOsc, freq_hz: f32, stepped: f32, sub_oct: f32, sr: f32) -> f32 {
+    let freq = clampf(freq_hz, 16.0, sr * 0.44)
+    let dt = freq / sr
+    let t = osc.phase
+    osc.phase = wrap01(t + dt)
+
+    let pos = t * 32.0
+    let i0 = (std.f32.floor(pos).to_u64()) & 31u64
+    let i1 = (i0 + 1u64) & 31u64
+    let frac = pos - std.f32.floor(pos)
+
+    let s0 = (osc.ram[i0].to_f32() - 7.5) * (1.0 / 7.5)
+    let s1 = (osc.ram[i1].to_f32() - 7.5) * (1.0 / 7.5)
+    let interp = s0 + (s1 - s0) * frac
+    let out = lerpf(interp, s0, clampf(stepped, 0.0, 1.0))
+
+    // Optional sub-octave square warmth
+    let sub_mix = clampf(sub_oct, 0.0, 1.0)
+    if sub_mix > 0.001 {
+        let st = osc.sub_phase
+        osc.sub_phase = wrap01(st + dt * 0.5)
+        let sub_sig = if st < 0.5 { 0.7 } else { -0.7 }
+        (out * (1.0 - sub_mix * 0.35) + sub_sig * sub_mix * 0.45) * 0.8
+    } else {
+        out * 0.8
+    }
+}
+
+// ── 3. GBA CH4 Authentic 15-Bit / 7-Bit LFSR Noise Generator ──────────────────────────────────
+
+@derive(Copy)
+pub struct LfsrNoise {
+    lfsr: u16 = 0x7FFFu16
+    acc: f32 = 0.0
+    out: f32 = 1.0
+    env: f32 = 0.0
+    sweep_t: f32 = 0.0
+}
+
+pub fn LfsrNoise.new() -> LfsrNoise {
+    LfsrNoise {}
+}
+
+pub fn LfsrNoise.trigger(mut n: LfsrNoise) {
+    n.lfsr = 0x7FFFu16
+    n.env = 1.0
+    n.sweep_t = 0.0
+}
+
+/// Steps the authentic Game Boy / GBA LFSR hardware shift register.
+/// When `metallic == true`, mirrors feedback bit into bit 6 (7-bit 127-step metallic buzz).
+pub fn lfsr_clock_gba(mut lfsr: u16, metallic: bool) -> f32 {
+    let reg = if (lfsr & 0x7FFFu16) == 0u16 { 0x7FFFu16 } else { lfsr & 0x7FFFu16 }
+    let xor_bit = (reg & 1u16) ^ ((reg >> 1u16) & 1u16)
+    let shifted = (reg >> 1u16) | (xor_bit << 14u16)
+    if metallic {
+        let cleared = shifted & 0xFFBFu16
+        lfsr = cleared | (xor_bit << 6u16)
+    } else {
+        lfsr = shifted
+    }
+    if (lfsr & 1u16) == 0u16 { 1.0 } else { -1.0 }
+}
+
+pub fn LfsrNoise.step(
+    mut n: LfsrNoise,
+    metallic: bool,
+    tone: f32,
+    sweep: f32,
+    decay_ms: f32,
+    gate: bool,
+    sr: f32,
+) -> f32 {
+    // Exponential frequency mapping from low explosion rumble (120 Hz) to crisp hi-hat (28 kHz)
+    let base_t = clampf(tone + sweep * n.sweep_t * 0.6, 0.0, 1.0)
+    let clk_hz = 110.0 * std.f32.exp2(base_t * 8.0)
+    n.sweep_t = clampf(n.sweep_t + (1.0 / sr) * 2.5, 0.0, 1.0)
+
+    n.acc = n.acc + clk_hz / sr
+    let steps: u32 = 0u32
+    while n.acc >= 1.0 && steps < 16u32 {
+        n.acc = n.acc - 1.0
+        n.out = lfsr_clock_gba(mut n.lfsr, metallic)
+        steps += 1u32
+    }
+    if n.acc >= 1.0 { n.acc = n.acc - std.f32.floor(n.acc) }
+
+    // Internal decay envelope when self-gated or free-running percussive hit
+    let dec = exp_coeff_ms(clampf(decay_ms, 12.0, 4000.0), sr)
+    if gate {
+        n.env = n.env + dec * (0.25 - n.env)
+    } else {
+        n.env = flush_denorm(n.env * (1.0 - dec))
+    }
+    n.out * n.env * 0.65
+}
+
+// ── 4. GBA CH5 / CH6 Direct Sound 8-Bit DMA Voice Generator ───────────────────────────────────
+
+@derive(Copy)
+pub struct DirectPcmOsc {
+    phase: f32 = 0.0
+    mod_phase: f32 = 0.0
+    sub_phase: f32 = 0.0
+    age_s: f32 = 0.0
+    env: f32 = 0.0
+    lfsr: u16 = 0x5A3Cu16
+    hold_acc: f32 = 0.0
+    held: f32 = 0.0
+}
+
+pub fn DirectPcmOsc.new() -> DirectPcmOsc {
+    DirectPcmOsc {}
+}
+
+pub fn DirectPcmOsc.trigger(mut d: DirectPcmOsc) {
+    d.phase = 0.0
+    d.mod_phase = 0.0
+    d.sub_phase = 0.0
+    d.age_s = 0.0
+    d.env = 1.0
+    d.lfsr = 0x5A3Cu16
+}
+
+/// Maps GBA Direct Sound mixer rate index (0..3) to authentic hardware Hz.
+pub fn gba_dma_rate_hz(idx: u32) -> f32 {
+    match idx & 3u32 {
+        0u32 => 10512.0
+        1u32 => 16384.0
+        2u32 => 32768.0
+        _ => 44100.0
+    }
+}
+
+/// Procedural 8-bit signed DMA voices:
+/// 0=DMA Kick, 1=DMA Snare, 2=DMA Hat, 3=DMA Sub Bass, 4=DMA 2-Op FM Bell, 5=DMA Retro Brass.
+pub fn DirectPcmOsc.step(
+    mut d: DirectPcmOsc,
+    voice_mode: u32,
+    base_hz: f32,
+    tone: f32,
+    decay_ms: f32,
+    rate_idx: u32,
+    gate: bool,
+    sr: f32,
+) -> f32 {
+    let dt_s = 1.0 / sr
+    d.age_s = d.age_s + dt_s
+    let dec_c = exp_coeff_ms(clampf(decay_ms, 20.0, 3500.0), sr)
+    let mode = voice_mode % 6u32
+
+    let raw: f32 = 0.0
+    if mode == 0u32 {
+        // 0: Punchy GBA 8-bit Kick Drum
+        let pitch_env = std.f32.exp(-d.age_s * (22.0 + tone * 30.0))
+        let f = clampf(48.0 + pitch_env * (150.0 + tone * 140.0), 32.0, 600.0)
+        d.phase = wrap01(d.phase + f * dt_s)
+        let body = std.f32.sin(d.phase * TAU_F32)
+        let click = if d.age_s < 0.006 { (1.0 - d.age_s / 0.006) * lfsr_clock_gba(mut d.lfsr, false) * 0.45 } else { 0.0 }
+        d.env = flush_denorm(d.env * (1.0 - dec_c))
+        raw = soft_clip((body * 1.45 + click) * d.env)
+    } else if mode == 1u32 {
+        // 1: GBA 8-bit Snare Drum (body + crisp LFSR snap)
+        let f = 175.0 + std.f32.exp(-d.age_s * 35.0) * 120.0
+        d.phase = wrap01(d.phase + f * dt_s)
+        let body = std.f32.sin(d.phase * TAU_F32) * std.f32.exp(-d.age_s * 24.0)
+        let nz = lfsr_clock_gba(mut d.lfsr, false)
+        let snap = nz * (0.45 + tone * 0.55)
+        d.env = flush_denorm(d.env * (1.0 - dec_c))
+        raw = soft_clip((body * 0.9 + snap * 0.85) * d.env)
+    } else if mode == 2u32 {
+        // 2: GBA 8-bit Metallic Hi-Hat
+        let nz = lfsr_clock_gba(mut d.lfsr, true)
+        d.phase = wrap01(d.phase + (3200.0 + tone * 4500.0) * dt_s)
+        d.mod_phase = wrap01(d.mod_phase + (5130.0 + tone * 2900.0) * dt_s)
+        let ring = (if d.phase < 0.5 { 1.0 } else { -1.0 }) * (if d.mod_phase < 0.5 { 1.0 } else { -1.0 })
+        d.env = flush_denorm(d.env * (1.0 - dec_c * 1.8))
+        raw = (nz * 0.55 + ring * 0.45) * d.env * 0.85
+    } else if mode == 3u32 {
+        // 3: GBA Direct Sound Sub Bass
+        let f = clampf(base_hz * 0.5, 24.0, 1200.0)
+        d.phase = wrap01(d.phase + f * dt_s)
+        d.sub_phase = wrap01(d.sub_phase + (f * 2.0) * dt_s)
+        let fund = std.f32.sin(d.phase * TAU_F32)
+        let harm = std.f32.sin(d.sub_phase * TAU_F32) * (0.15 + tone * 0.45)
+        if gate {
+            d.env = d.env + dec_c * (0.72 - d.env)
+        } else {
+            d.env = flush_denorm(d.env * (1.0 - exp_coeff_ms(45.0, sr)))
+        }
+        raw = soft_clip((fund + harm) * 1.25) * d.env
+    } else if mode == 4u32 {
+        // 4: GBA 2-Operator FM Sci-Fi Bell / Pluck
+        let f = clampf(base_hz, 32.0, 6000.0)
+        let ratio = 2.0 + std.f32.floor(tone * 3.0) * 1.0
+        d.phase = wrap01(d.phase + f * dt_s)
+        d.mod_phase = wrap01(d.mod_phase + (f * ratio) * dt_s)
+        let mod_idx = (1.2 + tone * 4.2) * d.env
+        let fm = std.f32.sin(d.phase * TAU_F32 + std.f32.sin(d.mod_phase * TAU_F32) * mod_idx)
+        if gate {
+            d.env = d.env + dec_c * (0.15 - d.env)
+        } else {
+            d.env = flush_denorm(d.env * (1.0 - dec_c * 1.4))
+        }
+        raw = fm * d.env * 0.85
+    } else {
+        // 5: GBA Retro Synth Brass / Lead (detuned dual saw + FM bite)
+        let f = clampf(base_hz, 32.0, 5000.0)
+        d.phase = wrap01(d.phase + f * dt_s)
+        d.sub_phase = wrap01(d.sub_phase + (f * 1.007) * dt_s)
+        d.mod_phase = wrap01(d.mod_phase + (f * 2.0) * dt_s)
+        let saw1 = 2.0 * d.phase - 1.0
+        let saw2 = 2.0 * d.sub_phase - 1.0
+        let bite = std.f32.sin(d.mod_phase * TAU_F32) * tone * 0.35
+        if gate {
+            let rise = clampf(d.age_s / (0.015 + (1.0 - tone) * 0.06), 0.0, 1.0)
+            d.env = lerpf(rise, 0.85, clampf(d.age_s * 3.0, 0.0, 1.0))
+        } else {
+            d.env = flush_denorm(d.env * (1.0 - exp_coeff_ms(90.0, sr)))
+        }
+        raw = soft_clip(((saw1 + saw2) * 0.45 + bite) * (1.1 + tone * 0.4)) * d.env * 0.8
+    }
+
+    // Authentic GBA 8-bit signed DMA DAC + sample-rate hold quantization
+    let target_rate = gba_dma_rate_hz(rate_idx)
+    if target_rate < sr - 100.0 {
+        d.hold_acc = d.hold_acc + target_rate / sr
+        if d.hold_acc >= 1.0 {
+            d.hold_acc = d.hold_acc - std.f32.floor(d.hold_acc)
+            d.held = quantize_bits(raw, 8.0)
+        }
+        d.held
+    } else {
+        quantize_bits(raw, 8.0)
+    }
+}
+
+// ── 5. Envelope Generator (GBA 4-Bit Stepped or Smooth ADSR) ──────────────────────────────────
+
+@derive(Copy)
+pub struct AdsrEnv {
+    stage: u32 = 0u32   // 0=Idle, 1=Attack, 2=Decay, 3=Sustain, 4=Release
+    level: f32 = 0.0
+    prev_gate: bool = false
+}
+
+pub fn AdsrEnv.new() -> AdsrEnv {
+    AdsrEnv {}
+}
+
+pub fn AdsrEnv.retrigger(mut env: AdsrEnv) {
+    env.stage = 1u32
+    env.prev_gate = true
+}
+
+pub fn AdsrEnv.step(
+    mut env: AdsrEnv,
+    gate: bool,
+    attack_ms: f32,
+    decay_ms: f32,
+    sustain: f32,
+    release_ms: f32,
+    stepped_4bit: f32,
+    sr: f32,
+) -> f32 {
+    if gate && !env.prev_gate {
+        env.stage = 1u32
+    } else if !gate && env.prev_gate {
+        if env.stage != 0u32 { env.stage = 4u32 }
+    }
+    env.prev_gate = gate
+
+    let sus = clampf(sustain, 0.0, 1.0)
+    if env.stage == 1u32 {
+        let inc = 1.0 / (clampf(attack_ms, 0.8, 3000.0) * 0.001 * sr)
+        env.level = env.level + inc
+        if env.level >= 1.0 {
+            env.level = 1.0
+            env.stage = 2u32
+        }
+    } else if env.stage == 2u32 {
+        let dec = exp_coeff_ms(clampf(decay_ms, 4.0, 5000.0), sr)
+        env.level = env.level + dec * (sus - env.level)
+        if std.f32.abs(env.level - sus) < 0.002 {
+            env.level = sus
+            env.stage = 3u32
+        }
+    } else if env.stage == 3u32 {
+        env.level = sus
+    } else if env.stage == 4u32 {
+        let rel = exp_coeff_ms(clampf(release_ms, 4.0, 6000.0), sr)
+        env.level = flush_denorm(env.level * (1.0 - rel))
+        if env.level < 0.0005 {
+            env.level = 0.0
+            env.stage = 0u32
+        }
+    }
+
+    let lv = clampf(env.level, 0.0, 1.0)
+    if stepped_4bit > 0.5 {
+        // Authentic 16-step GBA PSG volume register (0..15)
+        std.f32.round(lv * 15.0) * (1.0 / 15.0)
+    } else {
+        lv
+    }
+}
+
+// ── 6. Modular LFO (Sine, Triangle, Square, Sample & Hold) ────────────────────────────────────
+
+@derive(Copy)
+pub struct LfoOsc {
+    phase: f32 = 0.0
+    sh_val: f32 = 0.0
+    rng: u32 = 0x19890421u32
+}
+
+pub fn LfoOsc.new(seed: u32) -> LfoOsc {
+    LfoOsc { phase: 0.0, sh_val: 0.0, rng: if seed == 0u32 { 0x19890421u32 } else { seed } }
+}
+
+pub fn LfoOsc.step(mut lfo: LfoOsc, shape: u32, rate_hz: f32, depth: f32, bipolar: f32, sr: f32) -> f32 {
+    let dt = clampf(rate_hz, 0.05, 60.0) / sr
+    let prev = lfo.phase
+    lfo.phase = wrap01(prev + dt)
+    if lfo.phase < prev {
+        lfo.sh_val = rand_unit(mut lfo.rng) * 2.0 - 1.0
+    }
+
+    let raw = match shape & 3u32 {
+        0u32 => std.f32.sin(lfo.phase * TAU_F32)
+        1u32 => 4.0 * std.f32.abs(lfo.phase - 0.5) - 1.0
+        2u32 => if lfo.phase < 0.5 { 1.0 } else { -1.0 }
+        _ => lfo.sh_val
+    }
+    let shaped = if bipolar > 0.5 { raw } else { (raw + 1.0) * 0.5 }
+    shaped * clampf(depth, 0.0, 1.0)
+}
+
+// ── 7. State-Variable Resonant Filter (LP / HP / BP) ──────────────────────────────────────────
+
+@derive(Copy)
+pub struct SvFilter {
+    ic1: f32 = 0.0
+    ic2: f32 = 0.0
+}
+
+pub fn SvFilter.new() -> SvFilter {
+    SvFilter {}
+}
+
+pub fn SvFilter.reset(mut f: SvFilter) {
+    f.ic1 = 0.0
+    f.ic2 = 0.0
+}
+
+pub fn SvFilter.step(mut f: SvFilter, input: f32, mode: u32, cutoff_hz: f32, resonance: f32, drive: f32, sr: f32) -> f32 {
+    let fc = clampf(cutoff_hz, 35.0, sr * 0.42)
+    let q = clampf(resonance, 0.5, 10.0)
+    let g = std.f32.tan(PI_F32 * fc / sr)
+    let k = 1.0 / q
+    let a1 = 1.0 / (1.0 + g * (g + k))
+    let a2 = g * a1
+    let a3 = g * a2
+
+    let drv = 1.0 + clampf(drive, 0.0, 1.0) * 3.0
+    let v0 = if drv > 1.01 { soft_clip(input * drv) } else { input }
+    let v3 = v0 - f.ic2
+    let v1 = a1 * f.ic1 + a2 * v3
+    let v2 = f.ic2 + a2 * f.ic1 + a3 * v3
+
+    f.ic1 = flush_denorm(2.0 * v1 - f.ic1)
+    f.ic2 = flush_denorm(2.0 * v2 - f.ic2)
+
+    let lp = v2
+    let bp = v1
+    let hp = v0 - k * v1 - v2
+
+    match mode % 3u32 {
+        0u32 => lp
+        1u32 => hp
+        _ => bp
+    }
+}
+
+// ── 8. GBA DAC Bitcrusher & Sample-Rate Decimator ─────────────────────────────────────────────
+
+@derive(Copy)
+pub struct GbaCrushFx {
+    acc: f32 = 0.0
+    held: f32 = 0.0
+}
+
+pub fn GbaCrushFx.new() -> GbaCrushFx {
+    GbaCrushFx {}
+}
+
+pub fn GbaCrushFx.step(mut fx: GbaCrushFx, input: f32, bits: f32, target_rate_hz: f32, mix: f32, sr: f32) -> f32 {
+    let rate = clampf(target_rate_hz, 1200.0, sr)
+    fx.acc = fx.acc + rate / sr
+    if fx.acc >= 1.0 {
+        fx.acc = fx.acc - std.f32.floor(fx.acc)
+        fx.held = quantize_bits(input, clampf(bits, 3.0, 16.0))
+    }
+    lerpf(input, fx.held, clampf(mix, 0.0, 1.0))
+}

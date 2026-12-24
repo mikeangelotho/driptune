@@ -1,0 +1,108 @@
+/// Pure-Blood RIFF/WAVE 16-bit PCM Encoder with optional `smpl` Sampler Loop Chunk
+/// for direct drag-and-drop seamless looping in Godot 4 (`AudioStreamWAV`).
+namespace suborbitals_synth
+
+/// Converts a [-1.0, 1.0] float sample to signed 16-bit PCM with clamping.
+pub fn f32_to_i16_pcm(x: f32) -> i16 {
+    let c = clampf(x, -1.0, 1.0)
+    let scaled = std.f32.round(c * 32767.0)
+    let clamped = clampf(scaled, -32768.0, 32767.0)
+    clamped.to_i16()
+}
+
+/// Encodes interleaved stereo `samples` (`[L0, R0, L1, R1, ...]`) into a complete RIFF/WAVE binary
+/// with explicit `smpl` unity note and loop start/end frame offsets for Godot 4 (`AudioStreamWAV`).
+pub fn encode_wav_pcm16_loop(
+    interleaved_stereo: [f32],
+    sample_rate: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+    unity_note: u32,
+    loop_start_frame: u32,
+    loop_end_frame: u32,
+) -> Vec<u8> {
+    let num_frames = interleaved_stereo.len() / 2
+    let channels: u16 = if stereo { 2u16 } else { 1u16 }
+    let bits: u16 = 16u16
+    let block_align: u16 = channels * 2u16
+    let sr = if sample_rate < 8000u32 { DEFAULT_SR } else { sample_rate }
+    let byte_rate: u32 = sr * block_align.to_u32()
+    let data_bytes: u32 = (num_frames * block_align.to_u64()).to_u32()
+    let smpl_total: u32 = if add_loop_chunk && num_frames > 1 { 68u32 } else { 0u32 }
+    let riff_size: u32 = 36u32 + data_bytes + smpl_total
+
+    let b = std.bytes.Bytes.with_capacity(44 + data_bytes.to_u64() + smpl_total.to_u64())
+    // RIFF header
+    b.push_str("RIFF")
+    b.push_u32_le(riff_size)
+    b.push_str("WAVE")
+    // fmt chunk
+    b.push_str("fmt ")
+    b.push_u32_le(16u32)
+    b.push_u16_le(1u16)          // PCM format
+    b.push_u16_le(channels)
+    b.push_u32_le(sr)
+    b.push_u32_le(byte_rate)
+    b.push_u16_le(block_align)
+    b.push_u16_le(bits)
+    // data chunk
+    b.push_str("data")
+    b.push_u32_le(data_bytes)
+
+    for i in 0..num_frames {
+        let l = interleaved_stereo[i * 2]
+        let r = interleaved_stereo[i * 2 + 1]
+        if stereo {
+            let sl = f32_to_i16_pcm(l)
+            let srr = f32_to_i16_pcm(r)
+            b.push_u16_le(sl.to_u16())
+            b.push_u16_le(srr.to_u16())
+        } else {
+            let m = f32_to_i16_pcm((l + r) * 0.5)
+            b.push_u16_le(m.to_u16())
+        }
+    }
+
+    // Optional RIFF `smpl` loop metadata chunk (60-byte payload + 8-byte header = 68 bytes)
+    if smpl_total > 0u32 {
+        let max_idx: u32 = (num_frames - 1).to_u32()
+        let ls: u32 = if loop_start_frame >= max_idx { 0u32 } else { loop_start_frame }
+        let le_raw: u32 = if loop_end_frame > max_idx || loop_end_frame <= ls { max_idx } else { loop_end_frame }
+        let u_note: u32 = if unity_note > 127u32 { 60u32 } else { unity_note }
+        let period_ns: u32 = (1_000_000_000u64 / sr.to_u64()).to_u32()
+        b.push_str("smpl")
+        b.push_u32_le(60u32)
+        b.push_u32_le(0u32)      // manufacturer
+        b.push_u32_le(0u32)      // product
+        b.push_u32_le(period_ns) // sample period in ns
+        b.push_u32_le(u_note)    // MIDI unity note
+        b.push_u32_le(0u32)      // MIDI pitch fraction
+        b.push_u32_le(0u32)      // SMPTE format
+        b.push_u32_le(0u32)      // SMPTE offset
+        b.push_u32_le(1u32)      // num sample loops = 1
+        b.push_u32_le(0u32)      // sampler data bytes
+        // Loop 0 entry (24 bytes)
+        b.push_u32_le(0u32)      // cue point ID
+        b.push_u32_le(0u32)      // type 0 = forward loop
+        b.push_u32_le(ls)        // loop start frame
+        b.push_u32_le(le_raw)    // loop end frame
+        b.push_u32_le(0u32)      // fraction
+        b.push_u32_le(0u32)      // play count (0 = infinite)
+    }
+
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Encodes interleaved stereo `samples` (`[L0, R0, L1, R1, ...]`) into a complete RIFF/WAVE binary.
+/// - `stereo`: `true` for 2-channel stereo, `false` to fold down cleanly to 1-channel mono (ideal for Godot 2D/3D SFX).
+/// - `add_loop_chunk`: appends a standard 68-byte RIFF `smpl` chunk marking `[0 .. num_frames - 1]` as a forward loop!
+pub fn encode_wav_pcm16(
+    interleaved_stereo: [f32],
+    sample_rate: u32,
+    stereo: bool,
+    add_loop_chunk: bool,
+) -> Vec<u8> {
+    let num_frames = interleaved_stereo.len() / 2
+    let end_f: u32 = if num_frames > 1 { (num_frames - 1).to_u32() } else { 0u32 }
+    encode_wav_pcm16_loop(interleaved_stereo, sample_rate, stereo, add_loop_chunk, 60u32, 0u32, end_f)
+}

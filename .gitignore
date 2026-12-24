@@ -1,0 +1,11 @@
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*
+.studio-pqc/
+keystore.json
+workspace/*.seq.json
+workspace/*.wav
+workspace/*.zip

@@ -1,0 +1,360 @@
+/// Suborbitals GBA SFX Lab: 12 bespoke Game Boy Advance sci-fi game sound effects,
+/// full parametric tweaking, deterministic Mutate/Randomize, and one-click Patch-to-Rack export.
+namespace suborbitals_synth
+
+pub const SFX_COUNT: u32 = 12u32
+
+@derive(Copy)
+pub struct SfxParams {
+    osc_type: u32 = 0u32       // 0=Pulse, 1=WaveRAM, 2=NoiseOnly, 3=DMA_FM, 4=DMA_Kick
+    duty: u32 = 1u32           // 0..3 (12.5, 25, 50, 75%)
+    wave_preset: u32 = 1u32    // 0..7
+    base_note: f32 = 69.0      // MIDI note (24..108)
+    sweep_st: f32 = -24.0      // Pitch sweep semitones (-48..+48)
+    sweep_ms: f32 = 180.0      // Sweep duration ms
+    arp_mode: u32 = 0u32       // 0..6
+    arp_hz: f32 = 28.0         // 8..80 Hz
+    noise_mix: f32 = 0.15      // 0..1
+    noise_metallic: bool = false
+    noise_tone: f32 = 0.65     // 0..1
+    attack_ms: f32 = 2.0       // 1..300 ms
+    decay_ms: f32 = 220.0      // 15..2000 ms
+    lfo_rate: f32 = 14.0       // 0..45 Hz
+    lfo_depth: f32 = 0.0       // 0..1 (vibrato / pitch flutter)
+    filter_hz: f32 = 9500.0    // 150..14000 Hz
+    crush_bits: f32 = 8.0      // 3..16
+    crush_rate: f32 = 22050.0  // 2000..44100 Hz
+    duration_ms: f32 = 340.0   // 50..2500 ms
+    stepped_4bit: bool = true
+}
+
+/// Returns one of 12 handcrafted Suborbitals GBA SFX presets.
+pub fn sfx_preset(id: u32) -> SfxParams {
+    match id % SFX_COUNT {
+        // 0: LASER — classic GBA rapid downward pulse sweep + crisp bite
+        0u32 => SfxParams {
+            osc_type: 0u32, duty: 0u32, base_note: 88.0, sweep_st: -32.0, sweep_ms: 155.0
+            arp_mode: 0u32, noise_mix: 0.14, noise_metallic: true, noise_tone: 0.82
+            attack_ms: 1.5, decay_ms: 170.0, lfo_rate: 32.0, lfo_depth: 0.08
+            filter_hz: 11000.0, crush_bits: 8.0, crush_rate: 28000.0, duration_ms: 210.0
+        }
+        // 1: THRUSTER — sustained rocket ignition rumble (15-bit LFSR + low sub wave)
+        1u32 => SfxParams {
+            osc_type: 1u32, wave_preset: 3u32, base_note: 34.0, sweep_st: 9.0, sweep_ms: 680.0
+            noise_mix: 0.85, noise_metallic: false, noise_tone: 0.24
+            attack_ms: 45.0, decay_ms: 780.0, lfo_rate: 18.0, lfo_depth: 0.16
+            filter_hz: 1450.0, crush_bits: 7.0, crush_rate: 16384.0, duration_ms: 900.0
+        }
+        // 2: EXPLOSION — heavy GBA DMA kick thump + sweeping low-clock debris crunch
+        2u32 => SfxParams {
+            osc_type: 4u32, base_note: 36.0, sweep_st: -18.0, sweep_ms: 420.0
+            noise_mix: 0.88, noise_metallic: false, noise_tone: 0.18
+            attack_ms: 1.5, decay_ms: 620.0, lfo_rate: 24.0, lfo_depth: 0.22
+            filter_hz: 2400.0, crush_bits: 6.0, crush_rate: 12000.0, duration_ms: 760.0
+        }
+        // 3: SHIELD HIT — metallic 7-bit LFSR clang + resonant deflection ping
+        3u32 => SfxParams {
+            osc_type: 3u32, base_note: 74.0, sweep_st: -14.0, sweep_ms: 130.0
+            noise_mix: 0.52, noise_metallic: true, noise_tone: 0.78
+            attack_ms: 1.5, decay_ms: 260.0, lfo_rate: 28.0, lfo_depth: 0.25
+            filter_hz: 6800.0, crush_bits: 8.0, crush_rate: 22050.0, duration_ms: 320.0
+        }
+        // 4: POWERUP — ascending GBA major triad arpeggio + upward sweep shimmer
+        4u32 => SfxParams {
+            osc_type: 0u32, duty: 1u32, base_note: 64.0, sweep_st: 12.0, sweep_ms: 420.0
+            arp_mode: 1u32, arp_hz: 22.0, noise_mix: 0.0, noise_tone: 0.8
+            attack_ms: 4.0, decay_ms: 480.0, lfo_rate: 8.0, lfo_depth: 0.06
+            filter_hz: 12000.0, crush_bits: 10.0, crush_rate: 32768.0, duration_ms: 560.0
+        }
+        // 5: MENU BLIP — razor-sharp tactical UI confirm blip
+        5u32 => SfxParams {
+            osc_type: 0u32, duty: 2u32, base_note: 79.0, sweep_st: 7.0, sweep_ms: 42.0
+            arp_mode: 4u32, arp_hz: 45.0, noise_mix: 0.02, noise_tone: 0.9
+            attack_ms: 1.0, decay_ms: 75.0, lfo_rate: 0.0, lfo_depth: 0.0
+            filter_hz: 12000.0, crush_bits: 12.0, crush_rate: 32768.0, duration_ms: 95.0
+        }
+        // 6: DOCK LOCK — mechanical airlock latch + confirmation fifth
+        6u32 => SfxParams {
+            osc_type: 3u32, base_note: 57.0, sweep_st: 7.0, sweep_ms: 190.0
+            arp_mode: 4u32, arp_hz: 16.0, noise_mix: 0.22, noise_metallic: true, noise_tone: 0.42
+            attack_ms: 2.0, decay_ms: 340.0, lfo_rate: 0.0, lfo_depth: 0.0
+            filter_hz: 7500.0, crush_bits: 8.0, crush_rate: 32768.0, duration_ms: 420.0
+        }
+        // 7: WARP JUMP — accelerating sci-fi hyperdrive rise with rapid pitch flutter
+        7u32 => SfxParams {
+            osc_type: 1u32, wave_preset: 6u32, base_note: 48.0, sweep_st: 34.0, sweep_ms: 740.0
+            arp_mode: 3u32, arp_hz: 36.0, noise_mix: 0.28, noise_metallic: false, noise_tone: 0.62
+            attack_ms: 35.0, decay_ms: 680.0, lfo_rate: 22.0, lfo_depth: 0.28
+            filter_hz: 9000.0, crush_bits: 8.0, crush_rate: 22050.0, duration_ms: 820.0
+        }
+        // 8: ORBIT ALARM — urgent 2-tone klaxon pulse + metallic edge
+        8u32 => SfxParams {
+            osc_type: 0u32, duty: 0u32, base_note: 71.0, sweep_st: -4.0, sweep_ms: 300.0
+            arp_mode: 6u32, arp_hz: 9.0, noise_mix: 0.12, noise_metallic: true, noise_tone: 0.72
+            attack_ms: 3.0, decay_ms: 520.0, lfo_rate: 12.0, lfo_depth: 0.18
+            filter_hz: 8400.0, crush_bits: 8.0, crush_rate: 24000.0, duration_ms: 620.0
+        }
+        // 9: ORB PICKUP — sparkling high-octave GBA collectible chime
+        9u32 => SfxParams {
+            osc_type: 0u32, duty: 1u32, base_note: 83.0, sweep_st: 5.0, sweep_ms: 65.0
+            arp_mode: 4u32, arp_hz: 32.0, noise_mix: 0.0, noise_tone: 0.9
+            attack_ms: 1.0, decay_ms: 210.0, lfo_rate: 0.0, lfo_depth: 0.0
+            filter_hz: 13000.0, crush_bits: 12.0, crush_rate: 32768.0, duration_ms: 260.0
+        }
+        // 10: HULL DAMAGE — harsh downward sawtooth + 7-bit LFSR static tear
+        10u32 => SfxParams {
+            osc_type: 1u32, wave_preset: 1u32, base_note: 50.0, sweep_st: -22.0, sweep_ms: 240.0
+            noise_mix: 0.65, noise_metallic: true, noise_tone: 0.34
+            attack_ms: 1.0, decay_ms: 290.0, lfo_rate: 34.0, lfo_depth: 0.35
+            filter_hz: 3600.0, crush_bits: 5.0, crush_rate: 10512.0, duration_ms: 360.0
+        }
+        // 11: COUNTDOWN — crisp mission control telemetry beacon pip
+        _ => SfxParams {
+            osc_type: 3u32, base_note: 76.0, sweep_st: 0.0, sweep_ms: 100.0
+            arp_mode: 0u32, noise_mix: 0.0, noise_tone: 0.5
+            attack_ms: 1.5, decay_ms: 180.0, lfo_rate: 0.0, lfo_depth: 0.0
+            filter_hz: 10500.0, crush_bits: 10.0, crush_rate: 32768.0, duration_ms: 220.0
+        }
+    }
+}
+
+/// Slightly mutates existing SFX parameters around their current values (great for rapid variation!).
+pub fn mutate_sfx_params(p: SfxParams, seed: u32) -> SfxParams {
+    let rng = if seed == 0u32 { 0xCAFEBABEu32 } else { seed }
+    let out = p
+    out.base_note = clampf(out.base_note + rand_range(mut rng, -5.0, 5.0), 28.0, 102.0)
+    out.sweep_st = clampf(out.sweep_st + rand_range(mut rng, -8.0, 8.0), -42.0, 42.0)
+    out.sweep_ms = clampf(out.sweep_ms * rand_range(mut rng, 0.72, 1.35), 25.0, 1500.0)
+    out.noise_mix = clampf(out.noise_mix + rand_range(mut rng, -0.15, 0.15), 0.0, 1.0)
+    out.noise_tone = clampf(out.noise_tone + rand_range(mut rng, -0.18, 0.18), 0.05, 0.98)
+    out.decay_ms = clampf(out.decay_ms * rand_range(mut rng, 0.75, 1.35), 35.0, 1600.0)
+    out.lfo_depth = clampf(out.lfo_depth + rand_range(mut rng, -0.1, 0.14), 0.0, 0.85)
+    out.filter_hz = clampf(out.filter_hz * rand_range(mut rng, 0.7, 1.4), 300.0, 13500.0)
+    out.crush_bits = clampf(out.crush_bits + rand_range(mut rng, -1.5, 1.5), 4.0, 14.0)
+    out.duration_ms = clampf(out.decay_ms * 1.25 + 40.0, 75.0, 2000.0)
+    out
+}
+
+/// Generates a brand new wild GBA sci-fi SFX patch from scratch.
+pub fn randomize_sfx_params(seed: u32) -> SfxParams {
+    let rng = if seed == 0u32 { 0x50B01234u32 } else { seed }
+    let r_osc = (xorshift32(mut rng) % 5u32)
+    let r_duty = (xorshift32(mut rng) & 3u32)
+    let r_wave = (xorshift32(mut rng) & 7u32)
+    let r_arp = if rand_unit(mut rng) > 0.55 { (xorshift32(mut rng) % 6u32) + 1u32 } else { 0u32 }
+    let dec = rand_range(mut rng, 65.0, 680.0)
+    SfxParams {
+        osc_type: r_osc
+        duty: r_duty
+        wave_preset: r_wave
+        base_note: rand_range(mut rng, 34.0, 92.0)
+        sweep_st: rand_range(mut rng, -36.0, 32.0)
+        sweep_ms: rand_range(mut rng, 40.0, 520.0)
+        arp_mode: r_arp
+        arp_hz: rand_range(mut rng, 10.0, 48.0)
+        noise_mix: if r_osc == 2u32 { 1.0 } else { rand_range(mut rng, 0.0, 0.65) }
+        noise_metallic: rand_unit(mut rng) > 0.5
+        noise_tone: rand_range(mut rng, 0.12, 0.92)
+        attack_ms: rand_range(mut rng, 1.0, 25.0)
+        decay_ms: dec
+        lfo_rate: rand_range(mut rng, 4.0, 36.0)
+        lfo_depth: if rand_unit(mut rng) > 0.45 { rand_range(mut rng, 0.05, 0.4) } else { 0.0 }
+        filter_hz: rand_range(mut rng, 900.0, 12500.0)
+        crush_bits: rand_range(mut rng, 5.0, 12.0)
+        crush_rate: rand_range(mut rng, 8000.0, 32768.0)
+        duration_ms: clampf(dec * 1.25 + 60.0, 90.0, 1400.0)
+        stepped_4bit: rand_unit(mut rng) > 0.25
+    }
+}
+
+@derive(Copy)
+pub struct SfxEngine {
+    params: SfxParams = SfxParams {}
+    active: bool = false
+    samples_left: u64 = 0
+    elapsed_s: f32 = 0.0
+    pulse: PulseOsc = PulseOsc {}
+    wave: WaveRamOsc = WaveRamOsc {}
+    noise: LfsrNoise = LfsrNoise {}
+    dma: DirectPcmOsc = DirectPcmOsc {}
+    adsr: AdsrEnv = AdsrEnv {}
+    lfo: LfoOsc = LfoOsc {}
+    flt: SvFilter = SvFilter {}
+    crush: GbaCrushFx = GbaCrushFx {}
+}
+
+pub fn SfxEngine.new() -> SfxEngine {
+    SfxEngine {
+        params: sfx_preset(0u32)
+        wave: WaveRamOsc.new(1u32)
+        lfo: LfoOsc.new(0x13579BDFu32)
+    }
+}
+
+pub fn SfxEngine.set_param(mut s: SfxEngine, param_id: u32, value: f32) {
+    if !std.f32.is_finite(value) { return }
+    match param_id {
+        0u32 => s.params.osc_type = clampf(value, 0.0, 4.0).to_u32()
+        1u32 => s.params.duty = clampf(value, 0.0, 3.0).to_u32()
+        2u32 => {
+            s.params.wave_preset = clampf(value, 0.0, 7.0).to_u32()
+            s.wave.load_preset(s.params.wave_preset)
+        }
+        3u32 => s.params.base_note = clampf(value, 24.0, 108.0)
+        4u32 => s.params.sweep_st = clampf(value, -48.0, 48.0)
+        5u32 => s.params.sweep_ms = clampf(value, 10.0, 2000.0)
+        6u32 => s.params.arp_mode = clampf(value, 0.0, 6.0).to_u32()
+        7u32 => s.params.arp_hz = clampf(value, 4.0, 80.0)
+        8u32 => s.params.noise_mix = clampf(value, 0.0, 1.0)
+        9u32 => s.params.noise_metallic = value > 0.5
+        10u32 => s.params.noise_tone = clampf(value, 0.0, 1.0)
+        11u32 => s.params.attack_ms = clampf(value, 1.0, 400.0)
+        12u32 => s.params.decay_ms = clampf(value, 15.0, 2200.0)
+        13u32 => s.params.lfo_rate = clampf(value, 0.0, 50.0)
+        14u32 => s.params.lfo_depth = clampf(value, 0.0, 1.0)
+        15u32 => s.params.filter_hz = clampf(value, 150.0, 14000.0)
+        16u32 => s.params.crush_bits = clampf(value, 3.0, 16.0)
+        17u32 => s.params.crush_rate = clampf(value, 2000.0, 44100.0)
+        18u32 => s.params.duration_ms = clampf(value, 50.0, 2500.0)
+        19u32 => s.params.stepped_4bit = value > 0.5
+        _ => ()
+    }
+}
+
+pub fn SfxEngine.trigger(mut s: SfxEngine, sr: f32) {
+    let dur = clampf(s.params.duration_ms, 50.0, 2500.0)
+    s.active = true
+    s.elapsed_s = 0.0
+    s.samples_left = (dur * 0.001 * sr).to_u64()
+    if s.samples_left < 256 { s.samples_left = 256 }
+    s.pulse = PulseOsc.new()
+    s.pulse.trigger()
+    s.wave = WaveRamOsc.new(s.params.wave_preset)
+    s.noise = LfsrNoise.new()
+    s.noise.trigger()
+    s.dma = DirectPcmOsc.new()
+    s.dma.trigger()
+    s.adsr = AdsrEnv.new()
+    s.adsr.retrigger()
+    s.flt.reset()
+}
+
+pub fn SfxEngine.step_frame(mut s: SfxEngine, sr: f32) -> (f32, f32) {
+    if !s.active { return (0.0, 0.0) }
+    let gate = s.samples_left > (sr * 0.035).to_u64()
+    if s.samples_left > 0 {
+        s.samples_left -= 1
+    }
+    s.elapsed_s = s.elapsed_s + (1.0 / sr)
+
+    let p = s.params
+    let lfo_v = if p.lfo_depth > 0.001 && p.lfo_rate > 0.05 {
+        s.lfo.step(0u32, p.lfo_rate, p.lfo_depth, 1.0, sr)
+    } else {
+        0.0
+    }
+
+    let sweep_t = clampf(s.elapsed_s / (clampf(p.sweep_ms, 10.0, 3000.0) * 0.001), 0.0, 1.0)
+    let swept_note = p.base_note + p.sweep_st * sweep_t + lfo_v * 3.5
+    let hz = midi_to_hz(swept_note)
+
+    let stepped: f32 = if p.stepped_4bit { 1.0 } else { 0.0 }
+    let env = s.adsr.step(gate, p.attack_ms, p.decay_ms, 0.08, 55.0, stepped, sr)
+
+    let tone_sig: f32 = if p.osc_type == 0u32 {
+        // Note: Pulse handles arp internally; pass sweep=0 since we already applied swept_note smoothly
+        s.pulse.step(hz, p.duty, 0.0, 0.0, 0.0, p.arp_mode, p.arp_hz, 0.45, sr)
+    } else if p.osc_type == 1u32 {
+        s.wave.step(hz, 0.8, 0.25, sr)
+    } else if p.osc_type == 2u32 {
+        0.0
+    } else if p.osc_type == 3u32 {
+        s.dma.step(4u32, hz, 0.65, p.decay_ms, 2u32, gate, sr)
+    } else {
+        s.dma.step(0u32, hz, 0.6, p.decay_ms, 1u32, gate, sr)
+    }
+
+    let nz_sig: f32 = if p.noise_mix > 0.001 || p.osc_type == 2u32 {
+        let nz_sweep = clampf(p.sweep_st * (1.0 / 48.0), -0.8, 0.8)
+        s.noise.step(p.noise_metallic, p.noise_tone, nz_sweep, p.decay_ms, gate, sr)
+    } else {
+        0.0
+    }
+
+    let mixed = if p.osc_type == 2u32 {
+        nz_sig
+    } else {
+        tone_sig * (1.0 - p.noise_mix * 0.65) * env + nz_sig * p.noise_mix
+    }
+
+    let filtered = s.flt.step(mixed, 0u32, p.filter_hz, 1.4, 0.15, sr)
+    let crushed = s.crush.step(filtered, p.crush_bits, p.crush_rate, 0.85, sr)
+    let out = soft_clip(crushed * 1.15)
+
+    if s.samples_left == 0 && env < 0.002 && s.noise.env < 0.002 {
+        s.active = false
+    }
+    (out, out)
+}
+
+/// Converts the current SFX Lab settings into a live wired modular patch in `ModularRack`!
+pub fn send_sfx_to_rack(p: SfxParams, mut rack: ModularRack) {
+    rack.clear()
+    let m_adsr = rack.add_module_at(0u32, MOD_ADSR)
+    let _ = rack.set_param(m_adsr, 0u32, p.attack_ms)
+    let _ = rack.set_param(m_adsr, 1u32, p.decay_ms)
+    let _ = rack.set_param(m_adsr, 2u32, 0.1)
+    let _ = rack.set_param(m_adsr, 3u32, 85.0)
+    let _ = rack.set_param(m_adsr, 4u32, if p.stepped_4bit { 1.0 } else { 0.0 })
+
+    let m_osc = if p.osc_type == 1u32 {
+        let m = rack.add_module_at(1u32, MOD_WAVERAM)
+        let _ = rack.set_param(m, 0u32, p.wave_preset.to_f32())
+        let _ = rack.set_param(m, 2u32, 0.8)
+        m
+    } else if p.osc_type == 3u32 || p.osc_type == 4u32 {
+        let m = rack.add_module_at(1u32, MOD_DMA_PCM)
+        let _ = rack.set_param(m, 0u32, if p.osc_type == 3u32 { 4.0 } else { 0.0 })
+        let _ = rack.set_param(m, 2u32, p.decay_ms)
+        m
+    } else {
+        let m = rack.add_module_at(1u32, MOD_PULSE1)
+        let _ = rack.set_param(m, 0u32, p.duty.to_f32())
+        let _ = rack.set_param(m, 1u32, p.sweep_st)
+        let _ = rack.set_param(m, 2u32, p.sweep_ms)
+        let _ = rack.set_param(m, 5u32, 0.5)
+        m
+    }
+
+    let m_noise = rack.add_module_at(2u32, MOD_NOISE)
+    let _ = rack.set_param(m_noise, 0u32, if p.noise_metallic { 1.0 } else { 0.0 })
+    let _ = rack.set_param(m_noise, 1u32, p.noise_tone)
+    let _ = rack.set_param(m_noise, 3u32, p.decay_ms)
+    let _ = rack.set_param(m_noise, 4u32, clampf(p.noise_mix * 1.1, 0.0, 1.0))
+
+    let m_lfo = rack.add_module_at(3u32, MOD_LFO)
+    let _ = rack.set_param(m_lfo, 1u32, if p.lfo_rate > 0.5 { p.lfo_rate } else { 8.0 })
+    let _ = rack.set_param(m_lfo, 2u32, p.lfo_depth)
+
+    let m_flt = rack.add_module_at(4u32, MOD_FILTER)
+    let _ = rack.set_param(m_flt, 1u32, p.filter_hz)
+    let _ = rack.set_param(m_flt, 2u32, 1.8)
+
+    let m_crush = rack.add_module_at(5u32, MOD_CRUSH)
+    let _ = rack.set_param(m_crush, 0u32, p.crush_bits)
+    let _ = rack.set_param(m_crush, 1u32, p.crush_rate)
+    let _ = rack.set_param(m_crush, 2u32, 0.8)
+
+    let m_mix = rack.add_module_at(6u32, MOD_MIXER)
+
+    // Wire modular SFX rig
+    let _ = rack.connect(m_lfo, 0u32, m_osc, 0u32, 0.65)
+    let amp_port = if p.osc_type == 1u32 { 2u32 } else { 3u32 }
+    let _ = rack.connect(m_adsr, 0u32, m_osc, amp_port, 1.0)
+    let _ = rack.connect(m_osc, 0u32, m_flt, 0u32, 1.0)
+    if p.noise_mix > 0.02 {
+        let _ = rack.connect(m_noise, 0u32, m_flt, 0u32, 0.9)
+    }
+    let _ = rack.connect(m_flt, 0u32, m_crush, 0u32, 1.0)
+    let _ = rack.connect(m_crush, 0u32, m_mix, 0u32, 1.0)
+}

@@ -1,0 +1,10 @@
+/// `suborbitals_synth`: pure-Blood Game Boy Advance (DMG PSG + Direct Sound 8-bit DMA)
+/// modular synthesizer, 6-channel pattern/song composer, SFX generator, and RIFF/WAVE encoder.
+/// Zero `unsafe`, zero external dependencies, freestanding `wasm32-unknown-unknown` target.
+Package {
+    name: "suborbitals_synth"
+    src: "src"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["synth_*"] }
+}

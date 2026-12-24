@@ -1,0 +1,87 @@
+/// Native Blood CLI for batch-exporting Suborbitals GBA SFX & looping soundtrack WAVs directly for Godot.
+namespace suborbitals_cli
+
+priv fn sfx_name_to_id(name: str) -> Option<u32> {
+    if name == "laser" { return .Some(0u32) }
+    if name == "thruster" { return .Some(1u32) }
+    if name == "explosion" { return .Some(2u32) }
+    if name == "shield" { return .Some(3u32) }
+    if name == "powerup" { return .Some(4u32) }
+    if name == "blip" { return .Some(5u32) }
+    if name == "dock" { return .Some(6u32) }
+    if name == "warp" { return .Some(7u32) }
+    if name == "alarm" { return .Some(8u32) }
+    if name == "orb" { return .Some(9u32) }
+    if name == "damage" { return .Some(10u32) }
+    if name == "countdown" { return .Some(11u32) }
+    .None
+}
+
+priv fn song_name_to_id(name: str) -> Option<u32> {
+    if name == "orbital" { return .Some(0u32) }
+    if name == "telemetry" { return .Some(1u32) }
+    if name == "boss" { return .Some(2u32) }
+    .None
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    let msg = "SUBORBITALS GBA SYNTH CLI (Blood)\n"
+    let usage = "Usage:\n  suborbitals-cli sfx <laser|thruster|explosion|shield|powerup|blip|dock|warp|alarm|orb|damage|countdown> <out.wav>\n  suborbitals-cli song <orbital|telemetry|boss> <out.wav>\n"
+    let _ = std.sys.Stdio.write_out(std.bytes.of_str(msg)) catch { std.sys.IoError { .. } => () }
+    let _ = std.sys.Stdio.write_out(std.bytes.of_str(usage)) catch { std.sys.IoError { .. } => () }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 3 {
+        print_usage()
+        return 1u8
+    }
+    let cmd = args[0].clone()
+    let target = args[1].clone()
+    let out_path = args[2].clone()
+
+    if cmd == "sfx" {
+        let .Some(id) = sfx_name_to_id(target) else {
+            print_usage()
+            return 2u8
+        }
+        let wav = suborbitals_synth.render_sfx_to_wav(suborbitals_synth.sfx_preset(id), 32768u32, false)
+        let size = wav.len()
+        let ok = try {
+            std.sys.Fs.write(out_path, wav)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !ok { return 3u8 }
+        let done = "Rendered Suborbitals SFX '$target' ($size bytes, 32768 Hz 16-bit mono WAV) -> $out_path\n"
+        let _ = std.sys.Stdio.write_out(std.bytes.of_str(done)) catch { std.sys.IoError { .. } => () }
+        return 0u8
+    }
+
+    if cmd == "song" {
+        let .Some(id) = song_name_to_id(target) else {
+            print_usage()
+            return 2u8
+        }
+        let eng = suborbitals_synth.SynthEngine.new(32768u32)
+        suborbitals_synth.load_factory_song(mut eng.seq, id)
+        let _ = eng.prepare_wav(2u32, 32768u32, true, true, 0u32)
+        let wav = eng.last_wav.clone()
+        let size = wav.len()
+        let ok = try {
+            std.sys.Fs.write(out_path, wav)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if !ok { return 3u8 }
+        let done = "Rendered Suborbitals Song '$target' ($size bytes, 32768 Hz stereo looping WAV w/ smpl chunk) -> $out_path\n"
+        let _ = std.sys.Stdio.write_out(std.bytes.of_str(done)) catch { std.sys.IoError { .. } => () }
+        return 0u8
+    }
+
+    print_usage()
+    1u8
+}

@@ -1,0 +1,523 @@
+/* ============================================================================
+   UNBRANDED TWIN STUDIO — DESIGN TOKENS
+   Shared 1:1 across Audio Sequencer and Pixel Editor.
+   Velvety Obsidian Matte (Dark) / Daylight Laboratory Chalk (Light),
+   0px Sharp Architectural Geometry, Forged-Metal Hardware Materials,
+   and Viscous Animated Arterial Blood Accent Surfaces.
+   ============================================================================ */
+
+/* Organic Multi-Layer Viscous Bloodborne Fluid Currents (counter-drifting clots, meniscus & specular) */
+@keyframes bloodCurrentH {
+  0% {
+    background-position: 0% 35%, 100% 70%, 15% 50%, 0% 50%;
+  }
+  33% {
+    background-position: 62% 72%, 28% 22%, 85% 40%, 48% 50%;
+  }
+  67% {
+    background-position: 100% 28%, 5% 68%, 42% 65%, 92% 50%;
+  }
+  100% {
+    background-position: 0% 35%, 100% 70%, 15% 50%, 0% 50%;
+  }
+}
+
+@keyframes bloodCurrentV {
+  0% {
+    background-position: 35% 0%, 70% 100%, 50% 15%, 50% 0%;
+  }
+  33% {
+    background-position: 72% 62%, 22% 28%, 40% 85%, 50% 48%;
+  }
+  67% {
+    background-position: 28% 100%, 68% 5%, 65% 42%, 50% 92%;
+  }
+  100% {
+    background-position: 35% 0%, 70% 100%, 50% 15%, 50% 0%;
+  }
+}
+
+@keyframes bloodMeniscus {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.34;
+  }
+  58% {
+    opacity: 0.14;
+  }
+  100% {
+    transform: translateX(240%) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes bloodPulseBorder {
+  0%, 100% {
+    box-shadow: 0 0 0 1px rgba(186, 16, 36, 0.62), 0 0 10px rgba(140, 10, 24, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 1px rgba(232, 34, 56, 0.92), 0 0 16px rgba(196, 18, 38, 0.44);
+  }
+}
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  /* Velvety Matte Obsidian Elevation Ladder */
+  --surface-0: #070709;
+  --surface-1: #0c0c0f;
+  --surface-2: #121216;
+  --surface-3: #19191f;
+  --surface-4: #222229;
+
+  --border-subtle: #1e1d22;
+  --border-default: #2c2a31;
+  --border-strong: #46424c;
+
+  /* Soft Bone / Ivory Ink */
+  --ink-primary: #ede9e4;
+  --ink-secondary: #9c9593;
+  --ink-muted: #665f5f;
+  --ink-inverse: #0b090a;
+  --ink-on-accent: #fff4f5;
+
+  /* Bloodborne Old-Blood Arterial Accent Spectrum */
+  --blood-abyss: #220205;
+  --blood-deep: #43040b;
+  --blood-dark: #740814;
+  --blood-mid: #a80d1e;
+  --blood-bright: #d4152b;
+  --blood-crest: #ff4256;
+  --blood-glow: rgba(212, 21, 43, 0.34);
+  --blood-wash: rgba(186, 16, 36, 0.17);
+  --blood-wash-soft: rgba(186, 16, 36, 0.08);
+  --blood-border: rgba(212, 21, 43, 0.58);
+
+  /* Multi-layer Viscous Bloodborne Liquid Currents (dark clots + crimson eddies + wet specular) */
+  --blood-flow-h:
+    radial-gradient(54% 170% at 22% 28%, rgba(255, 86, 104, 0.42) 0%, rgba(196, 16, 38, 0.14) 40%, transparent 66%),
+    radial-gradient(48% 160% at 78% 76%, rgba(28, 1, 5, 0.82) 0%, rgba(56, 3, 10, 0.42) 45%, transparent 70%),
+    radial-gradient(40% 130% at 52% 45%, rgba(226, 26, 48, 0.46) 0%, transparent 60%),
+    linear-gradient(
+      108deg,
+      #2d0207 0%,
+      #5d0610 14%,
+      #9a0c1c 28%,
+      #d0152b 42%,
+      #7c0815 56%,
+      #340308 70%,
+      #b40f22 86%,
+      #2d0207 100%
+    );
+
+  --blood-flow-v:
+    radial-gradient(170% 54% at 28% 22%, rgba(255, 86, 104, 0.4) 0%, rgba(196, 16, 38, 0.14) 40%, transparent 66%),
+    radial-gradient(160% 48% at 76% 78%, rgba(28, 1, 5, 0.82) 0%, rgba(56, 3, 10, 0.42) 45%, transparent 70%),
+    radial-gradient(130% 40% at 45% 52%, rgba(226, 26, 48, 0.46) 0%, transparent 60%),
+    linear-gradient(
+      198deg,
+      #2d0207 0%,
+      #5d0610 14%,
+      #9a0c1c 28%,
+      #d0152b 42%,
+      #7c0815 56%,
+      #340308 70%,
+      #b40f22 86%,
+      #2d0207 100%
+    );
+
+  /* Unified Accent Aliases (so every active solid surface runs arterial blood!) */
+  --accent-solid-bg: var(--blood-mid);
+  --accent-solid-ink: var(--ink-on-accent);
+  --accent-deep: var(--blood-deep);
+  --accent-dark: var(--blood-dark);
+  --accent-mid: var(--blood-mid);
+  --accent-bright: var(--blood-bright);
+  --accent-crest: var(--blood-crest);
+  --accent-glow: var(--blood-glow);
+  --accent-wash: var(--blood-wash);
+  --accent-wash-soft: var(--blood-wash-soft);
+  --accent-border: var(--blood-border);
+
+  /* Theme-Safe Recessed CRT / Scope Canvas Tokens */
+  --canvas-bg: #050406;
+  --canvas-ink: #eee9e5;
+  --canvas-muted: rgba(238, 233, 229, 0.42);
+  --canvas-grid: rgba(255, 255, 255, 0.055);
+  --canvas-accent: #d4152b;
+  --canvas-accent-hi: #ff4256;
+
+  /* Sequencer Piano Roll & Grid Tonal Steps */
+  --grid-in-scale: #141317;
+  --grid-out-scale: #0b0b0e;
+  --grid-root-row: #1c1316;
+  --grid-beat-line: #28242a;
+  --grid-bar-line: #403840;
+  --grid-sub-line: #1a181d;
+  --note-fill: #ede9e4;
+  --note-fill-muted: rgba(237, 233, 228, 0.2);
+  --note-accent-bar: #ff4256;
+
+  /* Pixel Canvas Transparency Checker & Tile Grids */
+  --checker-a: #18171c;
+  --checker-b: #111015;
+  --grid-px: rgba(255, 255, 255, 0.09);
+  --grid-tile8: rgba(255, 255, 255, 0.16);
+  --grid-tile16: rgba(212, 21, 43, 0.38);
+
+  /* 4 Strict Semantic Signal Indicators */
+  --signal-red: #ff334b;
+  --signal-red-bg: rgba(212, 21, 43, 0.2);
+  --signal-amber: #f59e0b;
+  --signal-amber-bg: rgba(245, 158, 11, 0.16);
+  --signal-green: #22c55e;
+  --signal-green-bg: rgba(34, 197, 94, 0.15);
+  /* Primary interactive focus/selection/link accent harmonized to Arterial Crimson */
+  --signal-cyan: #d4152b;
+  --signal-cyan-bg: rgba(212, 21, 43, 0.17);
+
+  /* Typography */
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'Cascadia Mono', 'Consolas', monospace;
+
+  /* Sharp 0px Architectural Geometry */
+  --r-xs: 0px;
+  --r-sm: 0px;
+  --r-md: 0px;
+  --header-h: 44px;
+  --footer-h: 24px;
+  --browser-w: 220px;
+  --inspector-w: 256px;
+
+  /* Forged Obsidian / Machined Hardware Materials */
+  --hw-panel-bg:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.013) 0px, rgba(255, 255, 255, 0.013) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #19181e 0%, #121115 55%, #0e0d11 100%);
+  --hw-panel-alt:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.015) 0px, rgba(255, 255, 255, 0.015) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #201e25 0%, #151419 100%);
+  --hw-keycap-bg: linear-gradient(180deg, #28262f 0%, #1b1a21 52%, #141318 100%);
+  --hw-keycap-hover: linear-gradient(180deg, #322f3a 0%, #222029 55%, #191820 100%);
+  --hw-keycap-pressed: linear-gradient(180deg, #0f0e13 0%, #16151b 100%);
+  --hw-bevel-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 1px 0 0 rgba(255, 255, 255, 0.04),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.85),
+    inset -1px 0 0 rgba(0, 0, 0, 0.55),
+    0 2px 4px rgba(0, 0, 0, 0.5);
+  --hw-bevel-recessed:
+    inset 0 2px 6px rgba(0, 0, 0, 0.9),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.06);
+  --hw-crt-bezel:
+    inset 0 3px 12px rgba(0, 0, 0, 0.96),
+    inset 0 0 18px rgba(0, 0, 0, 0.62),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.05),
+    0 1px 0 rgba(255, 255, 255, 0.07);
+  --hw-crt-overlay:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.014) 26%, transparent 48%),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.24) 0px, rgba(0, 0, 0, 0.24) 1px, transparent 1px, transparent 3px);
+  --hw-cap-metal:
+    linear-gradient(90deg, #1b1a20 0%, #3d3b46 24%, #222129 44%, #ff4256 46%, #ff4256 54%, #222129 56%, #3d3b46 76%, #1b1a20 100%);
+  --hw-knob-well: radial-gradient(circle at 50% 55%, #060608 0%, #0d0d11 70%, #1c1b22 100%);
+  --hw-knob-skirt: conic-gradient(
+    from 215deg,
+    #1b1a21 0deg, #3c3946 42deg, #16151b 90deg, #2d2b35 155deg,
+    #111015 210deg, #363340 275deg, #19181f 330deg, #1b1a21 360deg
+  );
+  --hw-knob-cap: radial-gradient(circle at 34% 28%, #3a3843 0%, #232229 45%, #141318 88%, #0c0b0f 100%);
+  --hw-knob-rim: rgba(255, 255, 255, 0.14);
+  --hw-knob-shadow: 0 4px 10px rgba(0, 0, 0, 0.85), 0 1px 2px rgba(0, 0, 0, 0.9);
+  --hw-screw-dot: #09090c;
+  --hw-screw-ring: #383542;
+  --hw-led-mask-h: repeating-linear-gradient(90deg, transparent 0px, transparent 3px, rgba(5, 5, 7, 0.88) 3px, rgba(5, 5, 7, 0.88) 4px);
+  --hw-led-mask-v: repeating-linear-gradient(0deg, transparent 0px, transparent 3px, rgba(5, 5, 7, 0.88) 3px, rgba(5, 5, 7, 0.88) 4px);
+
+  --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.76);
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+
+  /* Daylight Laboratory Chalk + Arterial Crimson Accents */
+  --surface-0: #e2dfdb;
+  --surface-1: #ece9e5;
+  --surface-2: #f5f2ef;
+  --surface-3: #fcfbfa;
+  --surface-4: #dcd8d3;
+
+  --border-subtle: #d6d1cb;
+  --border-default: #bcb6ae;
+  --border-strong: #878079;
+
+  --ink-primary: #141112;
+  --ink-secondary: #544d4f;
+  --ink-muted: #7c7476;
+  --ink-inverse: #f7f4f1;
+  --ink-on-accent: #fff6f6;
+
+  --blood-abyss: #300308;
+  --blood-deep: #4e060e;
+  --blood-dark: #820b18;
+  --blood-mid: #b31022;
+  --blood-bright: #cf162b;
+  --blood-crest: #f2354c;
+  --blood-glow: rgba(207, 22, 43, 0.26);
+  --blood-wash: rgba(207, 22, 43, 0.13);
+  --blood-wash-soft: rgba(207, 22, 43, 0.06);
+  --blood-border: rgba(179, 16, 34, 0.52);
+
+  --blood-flow-h:
+    radial-gradient(54% 170% at 22% 28%, rgba(255, 108, 124, 0.36) 0%, transparent 66%),
+    radial-gradient(48% 160% at 78% 76%, rgba(44, 2, 7, 0.62) 0%, transparent 70%),
+    radial-gradient(40% 130% at 52% 45%, rgba(226, 26, 48, 0.38) 0%, transparent 60%),
+    linear-gradient(
+      108deg,
+      #42040a 0%,
+      #780916 16%,
+      #b31022 32%,
+      #dc1c32 46%,
+      #8f0b1a 60%,
+      #4a050c 74%,
+      #be1326 89%,
+      #42040a 100%
+    );
+
+  --blood-flow-v:
+    radial-gradient(170% 54% at 28% 22%, rgba(255, 108, 124, 0.36) 0%, transparent 66%),
+    radial-gradient(160% 48% at 76% 78%, rgba(44, 2, 7, 0.62) 0%, transparent 70%),
+    radial-gradient(130% 40% at 45% 52%, rgba(226, 26, 48, 0.38) 0%, transparent 60%),
+    linear-gradient(
+      198deg,
+      #42040a 0%,
+      #780916 16%,
+      #b31022 32%,
+      #dc1c32 46%,
+      #8f0b1a 60%,
+      #4a050c 74%,
+      #be1326 89%,
+      #42040a 100%
+    );
+
+  --accent-solid-bg: var(--blood-mid);
+  --accent-solid-ink: var(--ink-on-accent);
+  --accent-deep: var(--blood-deep);
+  --accent-dark: var(--blood-dark);
+  --accent-mid: var(--blood-mid);
+  --accent-bright: var(--blood-bright);
+  --accent-crest: var(--blood-crest);
+  --accent-glow: var(--blood-glow);
+  --accent-wash: var(--blood-wash);
+  --accent-wash-soft: var(--blood-wash-soft);
+  --accent-border: var(--blood-border);
+
+  --canvas-bg: #121013;
+  --canvas-ink: #f3efec;
+  --canvas-muted: rgba(243, 239, 236, 0.46);
+  --canvas-grid: rgba(255, 255, 255, 0.065);
+  --canvas-accent: #df1b33;
+  --canvas-accent-hi: #ff475b;
+
+  --grid-in-scale: #f7f4f1;
+  --grid-out-scale: #e9e5e0;
+  --grid-root-row: #efe6e6;
+  --grid-beat-line: #d1cbc4;
+  --grid-bar-line: #a49d96;
+  --grid-sub-line: #e2ddd7;
+  --note-fill: #171314;
+  --note-fill-muted: rgba(23, 19, 20, 0.18);
+  --note-accent-bar: #cf162b;
+
+  --checker-a: #e8e6e2;
+  --checker-b: #dad7d1;
+  --grid-px: rgba(0, 0, 0, 0.08);
+  --grid-tile8: rgba(0, 0, 0, 0.16);
+  --grid-tile16: rgba(179, 16, 34, 0.34);
+
+  --signal-red: #cf162b;
+  --signal-red-bg: rgba(207, 22, 43, 0.13);
+  --signal-amber: #b45309;
+  --signal-amber-bg: rgba(180, 83, 9, 0.13);
+  --signal-green: #15803d;
+  --signal-green-bg: rgba(21, 128, 61, 0.12);
+  --signal-cyan: #b81225;
+  --signal-cyan-bg: rgba(184, 18, 37, 0.12);
+
+  /* Machined Chalk-Aluminum Hardware Materials */
+  --hw-panel-bg:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.015) 0px, rgba(0, 0, 0, 0.015) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #faf8f5 0%, #f0ede8 100%);
+  --hw-panel-alt:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.016) 0px, rgba(0, 0, 0, 0.016) 1px, transparent 1px, transparent 3px),
+    linear-gradient(180deg, #ffffff 0%, #f2efea 100%);
+  --hw-keycap-bg: linear-gradient(180deg, #ffffff 0%, #efece6 58%, #e4e0d9 100%);
+  --hw-keycap-hover: linear-gradient(180deg, #ffffff 0%, #f7f4ef 100%);
+  --hw-keycap-pressed: linear-gradient(180deg, #dad6ce 0%, #e7e3dc 100%);
+  --hw-bevel-raised:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 1px 0 0 rgba(255, 255, 255, 0.65),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18),
+    inset -1px 0 0 rgba(0, 0, 0, 0.12),
+    0 1px 3px rgba(0, 0, 0, 0.14);
+  --hw-bevel-recessed:
+    inset 0 2px 5px rgba(0, 0, 0, 0.18),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.1),
+    0 1px 0 rgba(255, 255, 255, 0.85);
+  --hw-crt-bezel:
+    inset 0 2px 8px rgba(0, 0, 0, 0.28),
+    inset 0 0 0 1px rgba(0, 0, 0, 0.18),
+    0 1px 0 rgba(255, 255, 255, 0.9);
+  --hw-crt-overlay:
+    linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, transparent 42%),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.06) 0px, rgba(0, 0, 0, 0.06) 1px, transparent 1px, transparent 3px);
+  --hw-cap-metal:
+    linear-gradient(90deg, #b5b0a8 0%, #ffffff 26%, #d8d4cc 44%, #cf162b 46%, #cf162b 54%, #d8d4cc 56%, #ffffff 76%, #b5b0a8 100%);
+  --hw-knob-well: radial-gradient(circle at 50% 55%, #c5c0b8 0%, #dcd8d1 70%, #f5f2ee 100%);
+  --hw-knob-skirt: conic-gradient(
+    from 215deg,
+    #bcb7af 0deg, #ffffff 42deg, #aba69e 90deg, #e7e3dc 155deg,
+    #9f9a92 210deg, #f3f0ea 275deg, #b8b3ab 330deg, #bcb7af 360deg
+  );
+  --hw-knob-cap: radial-gradient(circle at 34% 28%, #ffffff 0%, #ebe7e0 48%, #d2cdc4 90%, #bbb5ac 100%);
+  --hw-knob-rim: rgba(0, 0, 0, 0.18);
+  --hw-knob-shadow: 0 3px 7px rgba(0, 0, 0, 0.25), 0 1px 2px rgba(0, 0, 0, 0.18);
+  --hw-screw-dot: #9e9991;
+  --hw-screw-ring: #ffffff;
+  --hw-led-mask-h: repeating-linear-gradient(90deg, transparent 0px, transparent 3px, rgba(226, 224, 220, 0.85) 3px, rgba(226, 224, 220, 0.85) 4px);
+  --hw-led-mask-v: repeating-linear-gradient(0deg, transparent 0px, transparent 3px, rgba(226, 224, 220, 0.85) 3px, rgba(226, 224, 220, 0.85) 4px);
+
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.15);
+}
+
+/* Reusable Viscous Bloodborne Animated Surface Utilities */
+.blood-surface {
+  background-color: var(--blood-mid);
+  background-image: var(--blood-flow-h);
+  background-blend-mode: screen, multiply, screen, normal;
+  background-size: 240% 240%, 210% 210%, 180% 180%, 300% 100%;
+  animation: bloodCurrentH 7.4s ease-in-out infinite;
+  color: var(--ink-on-accent);
+}
+
+.blood-surface-v {
+  background-color: var(--blood-mid);
+  background-image: var(--blood-flow-v);
+  background-blend-mode: screen, multiply, screen, normal;
+  background-size: 240% 240%, 210% 210%, 180% 180%, 100% 300%;
+  animation: bloodCurrentV 7.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .blood-surface,
+  .blood-surface-v,
+  .daw-header::before,
+  .view-tab.active,
+  .btn-solid,
+  .btn-solid::after,
+  .btn.is-on,
+  .btn-danger-solid,
+  .seg-btn.active,
+  .pfader-fill,
+  .vfader-fill,
+  .hw-switch-track.is-on,
+  .bcat-btn.active,
+  .pat-pill.active,
+  .sg-cell.active,
+  .oam-pill.active,
+  .tl-frame-hdr.active {
+    animation: none !important;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--surface-1);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+input[type='text'],
+input[type='number'],
+input[type='password'],
+textarea {
+  user-select: text;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-hw {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: var(--r-xs);
+  border: 1px solid var(--border-default);
+  color: var(--ink-secondary);
+  background: var(--surface-0);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 0 rgba(255, 255, 255, 0.05);
+  line-height: 1.25;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+/* Calibrated Architectural Scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: var(--surface-0);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-default);
+  border-radius: 0;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--blood-mid);
+}

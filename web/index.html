@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Audio Sequencer</title>
+  <link rel="stylesheet" href="./styles/tokens.css">
+  <link rel="stylesheet" href="./styles/shell.css">
+  <link rel="stylesheet" href="./styles/controls.css">
+  <link rel="stylesheet" href="./styles/workspaces.css">
+</head>
+<body>
+  <div id="daw-shell">
+    <!-- 1. Global Transport & Studio Header (44px) -->
+    <header class="daw-header" id="daw-header" role="banner"></header>
+
+    <!-- 2. Main 3-Zone Studio Stage -->
+    <div class="daw-body">
+      <div class="drawer-scrim" id="drawer-scrim" aria-hidden="true"></div>
+      <aside class="daw-browser" id="daw-browser" aria-label="Library Browser"></aside>
+
+      <main class="daw-stage" id="daw-stage">
+        <section class="stage-view active" id="view-compose" aria-label="Compose Sequencer"></section>
+        <section class="stage-view" id="view-synth" aria-label="Noise &amp; Sound Synthesizer"></section>
+        <section class="stage-view" id="view-modular" aria-label="Modular Patchbay"></section>
+        <section class="stage-view" id="view-sfx" aria-label="SFX Studio"></section>
+        <section class="stage-view" id="view-sampler" aria-label="8-Bit Sampler"></section>
+        <section class="stage-view" id="view-mixer" aria-label="Console Mixer"></section>
+      </main>
+
+      <aside class="daw-inspector" id="daw-inspector" aria-label="Context Inspector"></aside>
+    </div>
+
+    <!-- 3. On-Demand 2-Octave Piano Keyboard Drawer (54px, closed by default) -->
+    <section class="piano-drawer" id="piano-drawer" aria-label="Playable Piano Keyboard" hidden></section>
+
+    <!-- 4. Bottom Info & Live Telemetry Footer (24px) -->
+    <footer class="daw-footer" id="daw-footer">
+      <div class="footer-left">
+        <span class="badge-hw">INFO</span>
+        <span class="footer-info-text" id="footer-info">Press Space to play · Click piano roll to draw &amp; audition notes · Press Ctrl+K for commands</span>
+      </div>
+      <div class="footer-right">
+        <button type="button" class="status-led-pill footer-hide-mobile" id="footer-typing-btn" title="Toggle Computer Keyboard to Piano (Shift+M)">
+          <span class="led-dot cyan" id="footer-typing-dot"></span>
+          <span id="footer-typing-label">Keys: CH1 · C3–B4</span>
+        </button>
+        <span id="footer-save-status">Ready</span>
+        <span class="footer-hide-mobile" id="footer-wasm-badge">WASM</span>
+        <button type="button" class="status-led-pill" id="footer-mcp-btn" title="MCP Live Bridge &amp; Post-Quantum Security">
+          <span class="led-dot amber" id="footer-mcp-dot"></span>
+          <span id="footer-mcp-label">MCP Ready</span>
+        </button>
+        <button type="button" class="status-led-pill" id="footer-audio-btn" title="Audio Engine Status (auto-arms on first interaction)">
+          <span class="led-dot" id="footer-audio-dot"></span>
+          <span id="footer-audio-label">Standby</span>
+        </button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Hidden file pickers -->
+  <input type="file" id="project-file-input" accept=".json,.seq.json,application/json" hidden>
+  <input type="file" id="sample-file-input" accept="audio/*,.wav,.mp3,.ogg,.flac" hidden>
+
+  <!-- Modal Containers -->
+  <div class="modal-backdrop" id="palette-modal" hidden></div>
+  <div class="modal-backdrop" id="export-modal" hidden></div>
+  <div class="modal-backdrop" id="shortcuts-modal" hidden></div>
+  <div class="modal-backdrop" id="history-modal" hidden></div>
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

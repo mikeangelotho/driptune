@@ -1,0 +1,364 @@
+/// Unit & DSP verification test suite for the pure-Blood GBA modular synthesizer engine.
+namespace suborbitals_synth
+
+test "midi to hz accuracy" {
+    let a4 = midi_to_hz(69.0)
+    let a5 = midi_to_hz(81.0)
+    assert std.f32.abs(a4 - 440.0) < 0.01
+    assert std.f32.abs(a5 - 880.0) < 0.05
+}
+
+test "gba pulse oscillator duties and pitch sweep" {
+    let osc = PulseOsc.new()
+    osc.trigger()
+    let peak: f32 = 0.0
+    let non_zero: u64 = 0
+    for _ in 0..512 {
+        let s = osc.step(440.0, 0u32, 0.0, -12.0, 120.0, 1u32, 30.0, 0.4, 44100.0)
+        assert std.f32.is_finite(s)
+        let a = std.f32.abs(s)
+        if a > peak { peak = a }
+        if a > 0.01 { non_zero += 1 }
+    }
+    assert peak > 0.2
+    assert peak <= 1.5
+    assert non_zero > 400
+}
+
+test "gba wave ram 32-step 4-bit editable wavetable" {
+    let w = WaveRamOsc.new(0u32)
+    w.set_sample(0, 15u8)
+    w.set_sample(16, 0u8)
+    assert w.ram[0] == 15u8
+    assert w.ram[16] == 0u8
+    let min_v: f32 = 1.0
+    let max_v: f32 = -1.0
+    for _ in 0..400 {
+        let s = w.step(220.0, 1.0, 0.2, 44100.0)
+        assert std.f32.is_finite(s)
+        if s < min_v { min_v = s }
+        if s > max_v { max_v = s }
+    }
+    assert max_v > 0.3
+    assert min_v < -0.3
+}
+
+test "gba lfsr white and 7-bit metallic noise" {
+    let nw = LfsrNoise.new()
+    nw.trigger()
+    let nm = LfsrNoise.new()
+    nm.trigger()
+    let diff_count: u64 = 0
+    for _ in 0..1024 {
+        let sw = nw.step(false, 0.65, 0.0, 300.0, true, 44100.0)
+        let sm = nm.step(true, 0.65, 0.0, 300.0, true, 44100.0)
+        assert std.f32.is_finite(sw) && std.f32.is_finite(sm)
+        if std.f32.abs(sw - sm) > 0.01 { diff_count += 1 }
+    }
+    assert diff_count > 100
+}
+
+test "gba direct sound 8-bit dma voices produce finite audio" {
+    for mode in 0u32..6u32 {
+        let dma = DirectPcmOsc.new()
+        dma.trigger()
+        let peak: f32 = 0.0
+        for _ in 0..1024 {
+            let s = dma.step(mode, 220.0, 0.55, 250.0, 1u32, true, 44100.0)
+            assert std.f32.is_finite(s)
+            if std.f32.abs(s) > peak { peak = std.f32.abs(s) }
+        }
+        assert peak > 0.05
+    }
+}
+
+test "modular rack cable routing and disconnection" {
+    let samples = SampleBank.new()
+    let rack = ModularRack.new()
+    let osc = rack.add_module_at(0u32, MOD_PULSE1)
+    let flt = rack.add_module_at(1u32, MOD_FILTER)
+    let mix = rack.add_module_at(2u32, MOD_MIXER)
+
+    // Unpatched mixer is silent
+    let (sl0, sr0) = rack.step_frame(69.0, true, 1.0, 120.0, false, samples, 44100.0)
+    assert std.f32.abs(sl0) < 0.0001 && std.f32.abs(sr0) < 0.0001
+
+    // Patch Pulse1 -> Filter -> Mixer
+    let c1 = rack.connect(osc, 0u32, flt, 0u32, 1.0)
+    let c2 = rack.connect(flt, 0u32, mix, 0u32, 1.0)
+    assert c1 < 64u32 && c2 < 64u32
+
+    let peak: f32 = 0.0
+    for _ in 0..1024 {
+        let (l, r) = rack.step_frame(69.0, true, 1.0, 120.0, false, samples, 44100.0)
+        assert std.f32.is_finite(l) && std.f32.is_finite(r)
+        if std.f32.abs(l) > peak { peak = std.f32.abs(l) }
+    }
+    assert peak > 0.1
+
+    assert rack.disconnect(c2)
+    let sl1: f32 = 1.0
+    for _ in 0..512 {
+        let (l, _) = rack.step_frame(69.0, true, 1.0, 120.0, false, samples, 44100.0)
+        sl1 = l
+    }
+    assert std.f32.abs(sl1) < 0.001
+}
+
+test "all 5 factory patches render non-silent finite audio" {
+    let samples = SampleBank.new()
+    for p in 0u32..PATCH_COUNT {
+        let rack = ModularRack.new()
+        load_factory_patch(mut rack, p)
+        let peak: f32 = 0.0
+        for _ in 0..2048 {
+            let (l, r) = rack.step_frame(62.0, true, 0.9, 136.0, true, samples, 44100.0)
+            assert std.f32.is_finite(l) && std.f32.is_finite(r)
+            if std.f32.abs(l) > peak { peak = std.f32.abs(l) }
+            if std.f32.abs(r) > peak { peak = std.f32.abs(r) }
+        }
+        assert peak > 0.02
+    }
+}
+
+test "all 12 suborbitals sfx presets render valid wav binaries" {
+    for id in 0u32..SFX_COUNT {
+        let params = sfx_preset(id)
+        let wav = render_sfx_to_wav(params, 22050u32, false)
+        assert wav.len() > 2000
+        // Verify RIFF / WAVE magic bytes
+        assert wav[0] == 82u8 && wav[1] == 73u8 && wav[2] == 70u8 && wav[3] == 70u8
+        assert wav[8] == 87u8 && wav[9] == 65u8 && wav[10] == 86u8 && wav[11] == 69u8
+    }
+}
+
+test "sequencer pattern loop wav includes valid smpl loop chunk" {
+    let e = SynthEngine.new(22050u32)
+    let size = e.prepare_wav(1u32, 22050u32, true, true, 0u32)
+    assert size > 44u32 + 68u32
+    let n = e.last_wav.len()
+    // Tail ends with 68-byte `smpl` chunk: `s`(115), `m`(109), `p`(112), `l`(108)
+    let smpl_at = n - 68
+    assert e.last_wav[smpl_at] == 115u8
+    assert e.last_wav[smpl_at + 1] == 109u8
+    assert e.last_wav[smpl_at + 2] == 112u8
+    assert e.last_wav[smpl_at + 3] == 108u8
+}
+
+test "ffi lifecycle create render and destroy" {
+    let h = synth_create(44100u32)
+    assert h != 0u64
+    // Test direct channel preview (CH3 Wave RAM = target 3) AND modular rack preview (target 0)
+    synth_set_key_target(h, 3u32)
+    synth_note_on(h, 50.0, 0.9)
+    let buf: Vec<f32> = Vec.filled(256, 0.0)
+    let frames = synth_render(h, mut buf.items.slice_mut(0, 256))
+    assert frames == 128u32
+    let peak_ch: f32 = 0.0
+    for i in 0..256 {
+        if std.f32.abs(buf[i]) > peak_ch { peak_ch = std.f32.abs(buf[i]) }
+    }
+    assert peak_ch > 0.01
+    synth_set_key_target(h, 0u32)
+    synth_note_on(h, 64.0, 0.9)
+    let _ = synth_render(h, mut buf.items.slice_mut(0, 256))
+    let peak_rack: f32 = 0.0
+    for i in 0..256 {
+        if std.f32.abs(buf[i]) > peak_rack { peak_rack = std.f32.abs(buf[i]) }
+    }
+    assert peak_rack > 0.01
+    assert synth_destroy(h) == 1u32
+}
+
+test "lsdj tick tables, fx commands, and wave ram ops" {
+    let e = SynthEngine.new(44100u32)
+    e.seq.set_step(0u32, 0u32, 0u32, true, 60u8, 120u8, 4u8, true)
+    e.seq.set_step_fx(0u32, 0u32, 0u32, FX_TABLE, 0u8)
+    e.seq.playing = true
+    let peak: f32 = 0.0
+    for _ in 0..4096 {
+        let (l, r) = e.seq.step_frame(e.samples, 44100.0)
+        assert std.f32.is_finite(l) && std.f32.is_finite(r)
+        if std.f32.abs(l) > peak { peak = std.f32.abs(l) }
+    }
+    assert peak > 0.05
+    // Verify Wave RAM invert & shift ops
+    let w = WaveRamOsc.new(0u32)
+    let first = w.ram[0]
+    w.apply_op(0u32, 42u32)
+    assert w.ram[0] == 15u8 - first
+    let second = w.ram[1]
+    w.apply_op(1u32, 42u32)
+    assert w.ram[0] == second
+}
+
+test "gba 8-bit user sample bank bounce, load, chromatic play, and wav export" {
+    let e = SynthEngine.new(44100u32)
+    // Pre-populated starter slot 0 produces finite audio on keyboard target 8
+    e.set_key_target(8u32)
+    e.samples.active_slot = 0u32
+    e.note_on(60.0, 0.95)
+    let peak: f32 = 0.0
+    for _ in 0..1024 {
+        let (l, r) = e.step_frame(44100.0)
+        assert std.f32.is_finite(l) && std.f32.is_finite(r)
+        if std.f32.abs(l) > peak { peak = std.f32.abs(l) }
+    }
+    assert peak > 0.05
+
+    // Bounce SFX into slot 5 and verify non-empty PCM + WAV export (mode 4)
+    let s5 = SampleSlot.empty()
+    bounce_sfx_to_sample(sfx_preset(0u32), mut s5)
+    assert s5.active && s5.pcm.len() > 1000
+    e.samples.slots[5] = s5
+    let wav_sz = e.prepare_wav(4u32, 22050u32, false, false, 5u32)
+    assert wav_sz > 2000u32
+
+    // Verify init patch produces sound immediately
+    load_init_patch(mut e.rack)
+    e.set_key_target(0u32)
+    e.note_on(64.0, 0.9)
+    let p_init: f32 = 0.0
+    for _ in 0..1024 {
+        let (l, _) = e.step_frame(44100.0)
+        if std.f32.abs(l) > p_init { p_init = std.f32.abs(l) }
+    }
+    assert p_init > 0.05
+}
+
+test "daw upgrades: post-mute metering, seek/loop range, preview_note, ch3 wave ram, stem & smpl loop" {
+    let h = synth_create(44100u32)
+    assert h != 0u64
+
+    // 1. Muted track decays to silent on post-fader stereo meters
+    synth_seq_set_track_param(h, 0u32, 2u32, 1.0) // mute CH1
+    synth_seq_preview_note(h, 0u32, 64.0, 0.9, 150.0)
+    let buf: Vec<f32> = Vec.filled(512, 0.0)
+    let _ = synth_render(h, mut buf.items.slice_mut(0, 512))
+    let lv: Vec<f32> = Vec.filled(36, 0.0)
+    assert synth_read_live_levels(h, mut lv.items.slice_mut(0, 36)) == 36u32
+    assert lv[24] < 0.001 && lv[30] < 0.001
+
+    // Unmute CH1 -> preview_note produces audible stereo meter reading
+    synth_seq_set_track_param(h, 0u32, 2u32, 0.0)
+    synth_seq_preview_note(h, 0u32, 64.0, 0.9, 150.0)
+    let _ = synth_render(h, mut buf.items.slice_mut(0, 512))
+    let _ = synth_read_live_levels(h, mut lv.items.slice_mut(0, 36))
+    assert lv[24] > 0.05 || lv[30] > 0.05
+
+    // 2. Seek & extended 24-float telemetry
+    synth_seq_set_transport_ex(h, 1u32, 0u32, 1u32, 1u32, 0u32, 16u32, 136.0, 0.0, 1u32, 3u32)
+    synth_seq_seek(h, 2u32, 4u32)
+    let tm: Vec<f32> = Vec.filled(24, 0.0)
+    assert synth_read_telemetry(h, mut tm.items.slice_mut(0, 24)) == 24u32
+    assert tm[3] == 2.0 && tm[2] == 4.0 && tm[21] == 1.0 && tm[22] == 3.0
+
+    // 3. CH3 direct Wave RAM draw + readback
+    assert synth_seq_set_ch3_wave_ram(h, 0u32, 15u32) == 1u32
+    assert synth_seq_set_ch3_wave_ram(h, 1u32, 2u32) == 1u32
+    let w32: Vec<u8> = Vec.filled(32, 0u8)
+    assert synth_read_ch3_wave_ram(h, mut w32.items.slice_mut(0, 32)) == 32u32
+    assert w32[0] == 15u8 && w32[1] == 2u8
+
+    // 4. Isolated single-track stem export (mode 5)
+    let stem_sz = synth_prepare_wav(h, 5u32, 22050u32, 1u32, 1u32, 0u32)
+    assert stem_sz > 4000u32
+
+    // 5. Custom sample loop points & root note written into smpl chunk
+    synth_sample_set_param(h, 0u32, 2u32, 1.0) // loop on
+    synth_sample_set_param(h, 0u32, 3u32, 0.25)
+    synth_sample_set_param(h, 0u32, 4u32, 0.75)
+    synth_sample_set_param(h, 0u32, 5u32, 48.0) // C3
+    let smp_sz = synth_prepare_wav(h, 4u32, 22050u32, 0u32, 1u32, 0u32)
+    assert smp_sz > 2000u32
+    let wb: Vec<u8> = Vec.filled(smp_sz.to_u64(), 0u8)
+    assert synth_read_wav(h, mut wb.items.slice_mut(0, smp_sz.to_u64())) == smp_sz
+    let smpl_at = wb.len() - 68
+    assert wb[smpl_at] == 115u8 && wb[smpl_at + 1] == 109u8
+    // Unity note offset inside smpl chunk = header(8) + 12 = 20
+    assert wb[smpl_at + 20] == 48u8
+
+    // 6. Modular Rack is live-linked to CH1 by default; clearing rack silences CH1 immediately!
+    let h2 = synth_create(44100u32)
+    synth_seq_set_track_param(h2, 0u32, 3u32, 1.0) // solo CH1
+    synth_seq_set_transport(h2, 1u32, 0u32, 1u32, 0u32, 16u32, 136.0, 0.0)
+    let b2: Vec<f32> = Vec.filled(2048, 0.0)
+    let _ = synth_render(h2, mut b2.items.slice_mut(0, 2048))
+    let pk_before: f32 = 0.0
+    for i in 0..2048 { if std.f32.abs(b2[i]) > pk_before { pk_before = std.f32.abs(b2[i]) } }
+    assert pk_before > 0.05
+
+    synth_rack_clear(h2)
+    let _ = synth_render(h2, mut b2.items.slice_mut(0, 2048))
+    let _ = synth_render(h2, mut b2.items.slice_mut(0, 2048))
+    let pk_after: f32 = 0.0
+    for i in 0..2048 { if std.f32.abs(b2[i]) > pk_after { pk_after = std.f32.abs(b2[i]) } }
+    assert pk_after < 0.001
+
+    // Link CH3 to Modular instead (mutually exclusive with CH1)
+    synth_load_init_patch(h2)
+    synth_seq_set_track_param(h2, 2u32, 4u32, 1.0)
+    let tm2: Vec<f32> = Vec.filled(24, 0.0)
+    let _ = synth_read_telemetry(h2, mut tm2.items.slice_mut(0, 24))
+    assert tm2[23] == 2.0
+
+    assert synth_destroy(h2) == 1u32
+    assert synth_destroy(h) == 1u32
+}
+
+test "gba noise synth: all 16 presets, hold drone, wave ram, mutate, bounce sample & wav export" {
+    let h = synth_create(44100u32)
+    assert h != 0u64
+
+    // 1. Every one of the 16 GBA noise & synth presets produces finite, audible output
+    let buf: Vec<f32> = Vec.filled(1024, 0.0)
+    for id in 0u32..GBA_SYNTH_PRESET_COUNT {
+        synth_gba_load_preset(h, id)
+        synth_gba_trigger(h, 0.0)
+        let peak: f32 = 0.0
+        for _ in 0..4 {
+            let _ = synth_render(h, mut buf.items.slice_mut(0, 1024))
+            for i in 0..1024 {
+                assert std.f32.is_finite(buf[i])
+                let a = std.f32.abs(buf[i])
+                if a > peak { peak = a }
+            }
+        }
+        assert peak > 0.03
+        synth_panic(h)
+    }
+
+    // 2. Live Hold Drone + real-time parameter sweep + Wave RAM draw
+    synth_gba_load_preset(h, 5u32) // Thruster Ignition
+    synth_gba_set_hold(h, 1u32)
+    let _ = synth_render(h, mut buf.items.slice_mut(0, 1024))
+    let _ = synth_render(h, mut buf.items.slice_mut(0, 1024))
+    let hold_pk: f32 = 0.0
+    for i in 0..1024 {
+        let a = std.f32.abs(buf[i])
+        if a > hold_pk { hold_pk = a }
+    }
+    assert hold_pk > 0.05
+    synth_gba_set_hold(h, 0u32)
+
+    assert synth_gba_set_wave_ram(h, 0u32, 15u32) == 1u32
+    assert synth_gba_set_wave_ram(h, 1u32, 0u32) == 1u32
+    let w32: Vec<u8> = Vec.filled(32, 0u8)
+    assert synth_gba_read_wave_ram(h, mut w32.items.slice_mut(0, 32)) == 32u32
+    assert w32[0] == 15u8 && w32[1] == 0u8
+
+    // 3. Mutate & Randomize remain finite & read back 38 params cleanly
+    synth_gba_mutate(h, 0x12345678u32)
+    synth_gba_randomize(h, 0xCAFEBABEu32)
+    let prms: Vec<f32> = Vec.filled(38, 0.0)
+    assert synth_gba_read_params(h, mut prms.items.slice_mut(0, 38)) == 38u32
+    for i in 0..38 { assert std.f32.is_finite(prms[i]) }
+
+    // 4. Bounce GBA Synth directly into Sample Slot 6 & export WAV mode 6
+    let smp_len = synth_gba_bounce_sample(h, 6u32)
+    assert smp_len > 1000u32
+    let wav_sz = synth_prepare_wav(h, 6u32, 16384u32, 0u32, 0u32, 60u32)
+    assert wav_sz > 2000u32
+
+    assert synth_destroy(h) == 1u32
+}

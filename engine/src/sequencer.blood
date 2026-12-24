@@ -1,0 +1,955 @@
+/// 6-Channel Game Boy Advance LSDJ-Inspired Tracker & Pattern Sequencer + 16-Step Tick Tables.
+/// CH1: Pulse 1 (Sweep / Rack Link) | CH2: Pulse 2 (Arp) | CH3: 4-Bit Wave RAM
+/// CH4: LFSR Noise (White/Metallic) | CH5: Direct DMA A  | CH6: Direct DMA B
+///
+/// Supports authentic LSDJ per-step FX commands:
+///   0 = --- (None)
+///   1 = Pxy (Pitch slide: x>=8 up, x<8 down; rate from xy)
+///   2 = Vxy (Vibrato: speed x, depth y)
+///   3 = Cxy (Chord 3-note tracker arpeggio: semitone +x, +y at 60 Hz)
+///   4 = Rxy (Retrigger every y ticks, max x+1 hits)
+///   5 = Kxy (Kill / note cut after y ticks)
+///   6 = Oxy (Output pan: 0x00=Hard L, 0x80=Center, 0xFF=Hard R)
+///   7 = Txy (Trigger LSDJ 16-step Tick Table 0..3)
+namespace suborbitals_synth
+
+pub const FX_NONE: u8 = 0u8
+pub const FX_PITCH: u8 = 1u8
+pub const FX_VIB: u8 = 2u8
+pub const FX_CHORD: u8 = 3u8
+pub const FX_RETRIG: u8 = 4u8
+pub const FX_KILL: u8 = 5u8
+pub const FX_PAN: u8 = 6u8
+pub const FX_TABLE: u8 = 7u8
+
+pub const MAX_TABLES: u64 = 4
+pub const TABLE_ROWS: u64 = 16
+
+@derive(Copy)
+pub struct TableRow {
+    vol: u8 = 255u8       // 0..15 (4-bit GBA amp), 255 = hold
+    transpose: i8 = 0i8   // -24..+24 semitones
+    shape: u8 = 255u8     // 0..7 duty/wave override, 255 = hold
+    hop: u8 = 255u8       // 0..15 jump row, 254 = kill note, 255 = continue
+}
+
+@derive(Copy)
+pub struct TickTable {
+    rows: [TableRow; 16] = [TableRow {}; 16]
+}
+
+pub fn default_tick_table(id: u32) -> TickTable {
+    let t = TickTable {}
+    match id & 3u32 {
+        // T0: Classic LSDJ Major/Minor Shimmer Arp (loops rows 0..3)
+        0u32 => {
+            t.rows[0] = TableRow { vol: 15u8, transpose: 0i8, shape: 0u8, hop: 255u8 }
+            t.rows[1] = TableRow { vol: 14u8, transpose: 3i8, shape: 1u8, hop: 255u8 }
+            t.rows[2] = TableRow { vol: 13u8, transpose: 7i8, shape: 2u8, hop: 255u8 }
+            t.rows[3] = TableRow { vol: 12u8, transpose: 12i8, shape: 1u8, hop: 0u8 }
+            t
+        }
+        // T1: GBA Laser / Percussive Pitch Drop
+        1u32 => {
+            t.rows[0] = TableRow { vol: 15u8, transpose: 24i8, shape: 0u8, hop: 255u8 }
+            t.rows[1] = TableRow { vol: 14u8, transpose: 14i8, shape: 0u8, hop: 255u8 }
+            t.rows[2] = TableRow { vol: 12u8, transpose: 6i8, shape: 1u8, hop: 255u8 }
+            t.rows[3] = TableRow { vol: 10u8, transpose: 0i8, shape: 1u8, hop: 255u8 }
+            t.rows[4] = TableRow { vol: 7u8, transpose: -7i8, shape: 2u8, hop: 255u8 }
+            t.rows[5] = TableRow { vol: 4u8, transpose: -14i8, shape: 2u8, hop: 255u8 }
+            t.rows[6] = TableRow { vol: 0u8, transpose: -24i8, shape: 255u8, hop: 254u8 }
+            t
+        }
+        // T2: LSDJ Wave/Duty Morph Cycle (evolving sci-fi timbre)
+        2u32 => {
+            t.rows[0] = TableRow { vol: 15u8, transpose: 0i8, shape: 0u8, hop: 255u8 }
+            t.rows[1] = TableRow { vol: 14u8, transpose: 0i8, shape: 1u8, hop: 255u8 }
+            t.rows[2] = TableRow { vol: 13u8, transpose: 0i8, shape: 2u8, hop: 255u8 }
+            t.rows[3] = TableRow { vol: 12u8, transpose: 0i8, shape: 5u8, hop: 255u8 }
+            t.rows[4] = TableRow { vol: 13u8, transpose: 0i8, shape: 6u8, hop: 255u8 }
+            t.rows[5] = TableRow { vol: 14u8, transpose: 0i8, shape: 2u8, hop: 0u8 }
+            t
+        }
+        // T3: Orbital Octave Pulse Bounce
+        _ => {
+            t.rows[0] = TableRow { vol: 15u8, transpose: 0i8, shape: 1u8, hop: 255u8 }
+            t.rows[1] = TableRow { vol: 11u8, transpose: 12i8, shape: 0u8, hop: 255u8 }
+            t.rows[2] = TableRow { vol: 14u8, transpose: 7i8, shape: 1u8, hop: 255u8 }
+            t.rows[3] = TableRow { vol: 9u8, transpose: 12i8, shape: 2u8, hop: 0u8 }
+            t
+        }
+    }
+}
+
+@derive(Copy)
+pub struct StepCell {
+    active: bool = false
+    note: u8 = 60u8        // MIDI note (0..127)
+    velocity: u8 = 100u8   // 1..127
+    gate_steps: u8 = 1u8   // 1..16 sixteenth steps
+    accent: bool = false
+    fx_cmd: u8 = 0u8       // FX_* (0..7)
+    fx_val: u8 = 0u8       // Two hex nibbles xy
+}
+
+@derive(Copy)
+pub struct TrackVoice {
+    volume: f32 = 0.78
+    pan: f32 = 0.0
+    mute: bool = false
+    solo: bool = false
+    rack_link: bool = false
+    default_table: u8 = 255u8 // 0..3 or 255=Off
+    // Track-specific GBA hardware tweaks
+    p0: f32 = 1.0          // Pulse: duty | Wave: preset | Noise: metallic | DMA: voice_mode
+    p1: f32 = 0.0          // Pulse1: sweep_st | Pulse2: arp_mode | Wave: stepped | Noise: tone | DMA: tone
+    p2: f32 = 160.0        // Pulse1: sweep_ms | Pulse2: arp_hz   | Wave: sub_oct | Noise: sweep | DMA: decay_ms
+    p3: f32 = 220.0        // Decay ms (or DMA rate idx)
+    p4: f32 = 0.45         // Sustain (or detune)
+    // Live voice DSP + LSDJ tick state
+    gate: bool = false
+    gate_samples_left: u64 = 0
+    note_hz: f32 = 261.63
+    note_midi: f32 = 60.0
+    vel_gain: f32 = 0.8
+    live_level: f32 = 0.0
+    live_l: f32 = 0.0
+    live_r: f32 = 0.0
+    // Per-step LSDJ FX runtime
+    fx_cmd: u8 = 0u8
+    fx_val: u8 = 0u8
+    fx_pitch_off: f32 = 0.0
+    fx_vib_phase: f32 = 0.0
+    fx_chord_step: u32 = 0u32
+    fx_pan_override: f32 = 0.0
+    fx_has_pan: bool = false
+    fx_tick_count: u32 = 0u32
+    // Active Tick Table playback cursor
+    table_id: u8 = 255u8
+    table_row: u8 = 0u8
+    table_vol_mul: f32 = 1.0
+    table_pitch_st: f32 = 0.0
+    table_shape_ov: u8 = 255u8
+    // Hardware voice kernels
+    pulse: PulseOsc = PulseOsc {}
+    wave: WaveRamOsc = WaveRamOsc {}
+    noise: LfsrNoise = LfsrNoise {}
+    dma: DirectPcmOsc = DirectPcmOsc {}
+    smp: SamplePlayer = SamplePlayer {}
+    adsr: AdsrEnv = AdsrEnv {}
+}
+
+pub fn default_track_voice(track_idx: u64) -> TrackVoice {
+    match track_idx {
+        // CH1: Pulse 1 Lead — routed through Modular Patchbay by default so Modular edits immediately shape the loop!
+        0 => TrackVoice {
+            volume: 0.78, pan: -0.10, rack_link: true, p0: 1.0, p1: 0.0, p2: 140.0, p3: 180.0, p4: 0.55
+        }
+        // CH2: Pulse 2 Arp/Harmony (12.5% duty)
+        1 => TrackVoice {
+            volume: 0.62, pan: 0.22, p0: 0.0, p1: 0.0, p2: 30.0, p3: 150.0, p4: 0.35
+        }
+        // CH3: Wave RAM Bass (Sub Pulse)
+        2 => TrackVoice {
+            volume: 0.86, pan: 0.0, p0: 3.0, p1: 0.75, p2: 0.3, p3: 210.0, p4: 0.65
+            wave: WaveRamOsc.new(3u32)
+        }
+        // CH4: LFSR Noise Hats / Snare
+        3 => TrackVoice {
+            volume: 0.58, pan: 0.12, p0: 0.0, p1: 0.72, p2: -0.25, p3: 110.0, p4: 0.0
+        }
+        // CH5: Direct Sound 8-bit DMA Kick/Drum
+        4 => TrackVoice {
+            volume: 0.90, pan: 0.0, p0: 0.0, p1: 0.45, p2: 210.0, p3: 2.0, p4: 0.0
+        }
+        // CH6: Direct Sound 8-bit DMA FM Bell / Brass
+        _ => TrackVoice {
+            volume: 0.68, pan: -0.22, p0: 4.0, p1: 0.52, p2: 340.0, p3: 2.0, p4: 0.0
+        }
+    }
+}
+
+pub struct Sequencer {
+    // Flattened [MAX_PATTERNS * MAX_TRACKS * MAX_STEPS] = 8 * 6 * 32 = 1536 cells
+    steps: Vec<StepCell>
+    tracks: [TrackVoice; 6]
+    tables: [TickTable; 4]
+    song_order: [u8; 32]
+    song_len: u32
+    loop_start_bar: u32
+    loop_end_bar: u32
+    playing: bool
+    song_mode: bool
+    loop_enabled: bool
+    active_pattern: u32
+    step_count: u32
+    bpm: f32
+    swing: f32
+    // Live playback cursors
+    cur_song_bar: u32
+    cur_step: u32
+    step_sample_acc: f64
+    tick_sample_acc: f64
+    last_step_samps: f64
+    // Exposed rack-link state for whichever Track (0..5) is routed to Modular Rack
+    rack_note: f32
+    rack_gate: bool
+    rack_vel: f32
+    rack_retrig: bool
+    // Master composer echo & GBA DAC bus
+    echo_l: Vec<f32>
+    echo_r: Vec<f32>
+    echo_pos: u64
+    echo_mix: f32
+    gba_bits: f32
+    gba_rate: f32
+    crush_l: GbaCrushFx
+    crush_r: GbaCrushFx
+}
+
+pub fn step_flat_idx(pattern: u32, track: u32, step: u32) -> u64 {
+    let p = (pattern.to_u64()) % MAX_PATTERNS
+    let t = (track.to_u64()) % MAX_TRACKS
+    let s = (step.to_u64()) % MAX_STEPS
+    (p * MAX_TRACKS + t) * MAX_STEPS + s
+}
+
+pub fn Sequencer.new() -> Sequencer {
+    let tracks = [
+        default_track_voice(0),
+        default_track_voice(1),
+        default_track_voice(2),
+        default_track_voice(3),
+        default_track_voice(4),
+        default_track_voice(5),
+    ]
+    let tables = [
+        default_tick_table(0u32),
+        default_tick_table(1u32),
+        default_tick_table(2u32),
+        default_tick_table(3u32),
+    ]
+    let order = [0u8; 32]
+    order[0] = 0u8
+    order[1] = 1u8
+    order[2] = 2u8
+    order[3] = 3u8
+    Sequencer {
+        steps: Vec.filled(MAX_PATTERNS * MAX_TRACKS * MAX_STEPS, StepCell {})
+        tracks: tracks
+        tables: tables
+        song_order: order
+        song_len: 4u32
+        loop_start_bar: 0u32
+        loop_end_bar: 32u32
+        playing: false
+        song_mode: false
+        loop_enabled: true
+        active_pattern: 0u32
+        step_count: 16u32
+        bpm: 136.0
+        swing: 0.0
+        cur_song_bar: 0u32
+        cur_step: 0u32
+        step_sample_acc: 0.0
+        tick_sample_acc: 0.0
+        last_step_samps: 4864.0
+        rack_note: 60.0
+        rack_gate: false
+        rack_vel: 0.8
+        rack_retrig: false
+        echo_l: Vec.filled(DELAY_BUF_LEN, 0.0)
+        echo_r: Vec.filled(DELAY_BUF_LEN, 0.0)
+        echo_pos: 0
+        echo_mix: 0.16
+        gba_bits: 12.0
+        gba_rate: 32768.0
+        crush_l: GbaCrushFx.new()
+        crush_r: GbaCrushFx.new()
+    }
+}
+
+pub fn Sequencer.clear_all_patterns(mut seq: Sequencer) {
+    let n = seq.steps.len()
+    for i in 0..n {
+        seq.steps[i] = StepCell {}
+    }
+}
+
+pub fn Sequencer.clear_pattern(mut seq: Sequencer, pattern: u32) {
+    let p = pattern % MAX_PATTERNS.to_u32()
+    for t in 0u32..MAX_TRACKS.to_u32() {
+        for s in 0u32..MAX_STEPS.to_u32() {
+            seq.steps[step_flat_idx(p, t, s)] = StepCell {}
+        }
+    }
+}
+
+pub fn Sequencer.copy_pattern(mut seq: Sequencer, src: u32, dst: u32) {
+    let sp = src % MAX_PATTERNS.to_u32()
+    let dp = dst % MAX_PATTERNS.to_u32()
+    if sp == dp { return }
+    for t in 0u32..MAX_TRACKS.to_u32() {
+        for s in 0u32..MAX_STEPS.to_u32() {
+            let cell = seq.steps[step_flat_idx(sp, t, s)]
+            seq.steps[step_flat_idx(dp, t, s)] = cell
+        }
+    }
+}
+
+pub fn Sequencer.set_step(
+    mut seq: Sequencer,
+    pattern: u32,
+    track: u32,
+    step: u32,
+    active: bool,
+    note: u8,
+    velocity: u8,
+    gate_steps: u8,
+    accent: bool,
+) {
+    let idx = step_flat_idx(pattern, track, step)
+    let prev = seq.steps[idx]
+    let clamped_note = if note < 24u8 { 24u8 } else if note > 108u8 { 108u8 } else { note }
+    let clamped_vel = if velocity < 1u8 { 1u8 } else if velocity > 127u8 { 127u8 } else { velocity }
+    let clamped_gate = if gate_steps < 1u8 { 1u8 } else if gate_steps > 16u8 { 16u8 } else { gate_steps }
+    seq.steps[idx] = StepCell {
+        active: active
+        note: clamped_note
+        velocity: clamped_vel
+        gate_steps: clamped_gate
+        accent: accent
+        fx_cmd: if active { prev.fx_cmd } else { 0u8 }
+        fx_val: if active { prev.fx_val } else { 0u8 }
+    }
+}
+
+pub fn Sequencer.set_step_fx(mut seq: Sequencer, pattern: u32, track: u32, step: u32, fx_cmd: u8, fx_val: u8) {
+    let idx = step_flat_idx(pattern, track, step)
+    seq.steps[idx].fx_cmd = if fx_cmd > 7u8 { 0u8 } else { fx_cmd }
+    seq.steps[idx].fx_val = fx_val
+}
+
+pub fn Sequencer.set_table_row(mut seq: Sequencer, table_id: u32, row_idx: u32, vol: u8, transpose: i8, shape: u8, hop: u8) {
+    let ti = table_id.to_u64()
+    let ri = row_idx.to_u64()
+    if ti >= MAX_TABLES || ri >= TABLE_ROWS { return }
+    let tr = if transpose < -24i8 { -24i8 } else if transpose > 24i8 { 24i8 } else { transpose }
+    seq.tables[ti].rows[ri] = TableRow { vol: vol, transpose: tr, shape: shape, hop: hop }
+}
+
+pub fn Sequencer.get_step(seq: Sequencer, pattern: u32, track: u32, step: u32) -> StepCell {
+    seq.steps[step_flat_idx(pattern, track, step)]
+}
+
+pub fn Sequencer.set_track_param(mut seq: Sequencer, track: u32, param: u32, value: f32) {
+    let t = track.to_u64()
+    if t >= MAX_TRACKS || !std.f32.is_finite(value) { return }
+    match param {
+        0u32 => seq.tracks[t].volume = clampf(value, 0.0, 1.5)
+        1u32 => seq.tracks[t].pan = clampf(value, -1.0, 1.0)
+        2u32 => seq.tracks[t].mute = value > 0.5
+        3u32 => seq.tracks[t].solo = value > 0.5
+        4u32 => {
+            let enable = value > 0.5
+            if enable {
+                for i in 0..MAX_TRACKS {
+                    seq.tracks[i].rack_link = i == t
+                }
+            } else {
+                seq.tracks[t].rack_link = false
+                seq.rack_gate = false
+            }
+        }
+        5u32 => {
+            seq.tracks[t].p0 = value
+            if t == 2 {
+                seq.tracks[t].wave.load_preset(clampf(value, 0.0, 7.0).to_u32())
+            }
+        }
+        6u32 => seq.tracks[t].p1 = value
+        7u32 => seq.tracks[t].p2 = value
+        8u32 => seq.tracks[t].p3 = value
+        9u32 => seq.tracks[t].p4 = value
+        10u32 => {
+            seq.tracks[t].default_table = if value < 0.0 || value > 3.5 { 255u8 } else { value.to_u8() }
+        }
+        _ => ()
+    }
+}
+
+pub fn Sequencer.reset_playhead(mut seq: Sequencer) {
+    let slen = if seq.song_len == 0u32 { 1u32 } else { seq.song_len }
+    let eff_end = if seq.loop_end_bar == 0u32 || seq.loop_end_bar > slen { slen } else { seq.loop_end_bar }
+    let eff_start = if seq.loop_start_bar >= eff_end { 0u32 } else { seq.loop_start_bar }
+    seq.cur_song_bar = if seq.song_mode { eff_start } else { 0u32 }
+    seq.cur_step = 0u32
+    seq.step_sample_acc = 0.0
+    seq.tick_sample_acc = 0.0
+    seq.rack_gate = false
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t].gate = false
+        seq.tracks[t].gate_samples_left = 0
+        seq.tracks[t].table_id = 255u8
+    }
+}
+
+pub fn Sequencer.seek(mut seq: Sequencer, bar: u32, step: u32) {
+    let slen = if seq.song_len == 0u32 { 1u32 } else { seq.song_len }
+    let limit = if seq.step_count < 4u32 { 4u32 } else if seq.step_count > 32u32 { 32u32 } else { seq.step_count }
+    seq.cur_song_bar = if bar >= slen { slen - 1u32 } else { bar }
+    seq.cur_step = if step >= limit { 0u32 } else { step }
+    seq.step_sample_acc = 0.0
+    seq.tick_sample_acc = 0.0
+    seq.rack_gate = false
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t].gate = false
+        seq.tracks[t].gate_samples_left = 0
+        seq.tracks[t].table_id = 255u8
+    }
+}
+
+pub fn Sequencer.set_loop_range(mut seq: Sequencer, start_bar: u32, end_bar: u32) {
+    let s = if start_bar >= MAX_SONG_BARS.to_u32() { 0u32 } else { start_bar }
+    let e = if end_bar <= s || end_bar > MAX_SONG_BARS.to_u32() { MAX_SONG_BARS.to_u32() } else { end_bar }
+    seq.loop_start_bar = s
+    seq.loop_end_bar = e
+}
+
+pub fn Sequencer.rack_linked_track(seq: Sequencer) -> i32 {
+    for t in 0..MAX_TRACKS {
+        if seq.tracks[t].rack_link { return t.to_i32() }
+    }
+    -1i32
+}
+
+pub fn Sequencer.playing_pattern_idx(seq: Sequencer) -> u32 {
+    if seq.song_mode {
+        let slen = if seq.song_len == 0u32 { 1u32 } else { seq.song_len }
+        let bar = seq.cur_song_bar % slen
+        seq.song_order[bar.to_u64()].to_u32() % MAX_PATTERNS.to_u32()
+    } else {
+        seq.active_pattern % MAX_PATTERNS.to_u32()
+    }
+}
+
+pub fn Sequencer.set_ch3_wave_ram(mut seq: Sequencer, step_idx: u32, val4: u8) -> bool {
+    let si = step_idx.to_u64()
+    if si >= 32 { return false }
+    seq.tracks[2].wave.set_sample(si, val4)
+    true
+}
+
+pub fn Sequencer.apply_ch3_wave_op(mut seq: Sequencer, op: u32, seed: u32) -> bool {
+    seq.tracks[2].wave.apply_op(op, seed)
+    true
+}
+
+pub fn Sequencer.preview_step(mut seq: Sequencer, samples: SampleBank, pat: u32, trk: u32, stp: u32, dur_ms: f32, sr: f32) {
+    let ti = (trk % MAX_TRACKS.to_u32()).to_u64()
+    let cell = seq.steps[step_flat_idx(pat, trk, stp)]
+    let note_f = cell.note.to_f32()
+    let accent_mul: f32 = if cell.accent { 1.18 } else { 1.0 }
+    let vel = clampf((cell.velocity.to_f32() / 127.0) * accent_mul, 0.08, 1.25)
+    let dur_samps = (clampf(dur_ms, 40.0, 2000.0) * 0.001 * sr).to_u64()
+
+    seq.tracks[ti].note_midi = note_f
+    seq.tracks[ti].note_hz = midi_to_hz(note_f)
+    seq.tracks[ti].vel_gain = vel
+    seq.tracks[ti].gate = true
+    seq.tracks[ti].gate_samples_left = if dur_samps < 256 { 256 } else { dur_samps }
+    seq.tracks[ti].fx_cmd = cell.fx_cmd
+    seq.tracks[ti].fx_val = cell.fx_val
+    seq.tracks[ti].fx_pitch_off = 0.0
+    seq.tracks[ti].fx_vib_phase = 0.0
+    seq.tracks[ti].fx_chord_step = 0u32
+    seq.tracks[ti].fx_tick_count = 0u32
+    seq.tracks[ti].table_vol_mul = 1.0
+    seq.tracks[ti].table_pitch_st = 0.0
+    seq.tracks[ti].table_shape_ov = 255u8
+    seq.tracks[ti].fx_has_pan = cell.fx_cmd == FX_PAN
+    if cell.fx_cmd == FX_PAN {
+        seq.tracks[ti].fx_pan_override = (cell.fx_val.to_f32() / 127.5) - 1.0
+    }
+    if cell.fx_cmd == FX_TABLE {
+        seq.tracks[ti].table_id = cell.fx_val & 3u8
+        seq.tracks[ti].table_row = 0u8
+        apply_table_tick(mut seq, ti)
+    } else if seq.tracks[ti].default_table < MAX_TABLES.to_u8() {
+        seq.tracks[ti].table_id = seq.tracks[ti].default_table
+        seq.tracks[ti].table_row = 0u8
+        apply_table_tick(mut seq, ti)
+    } else {
+        seq.tracks[ti].table_id = 255u8
+    }
+
+    if ti == 0 || ti == 1 { seq.tracks[ti].pulse.trigger(); seq.tracks[ti].adsr.retrigger() }
+    else if ti == 2 { seq.tracks[ti].adsr.retrigger() }
+    else if ti == 3 { seq.tracks[ti].noise.trigger() }
+    else {
+        let vm = clampf(seq.tracks[ti].p0, 0.0, 13.0).to_u32()
+        if vm >= 6u32 {
+            let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+            seq.tracks[ti].smp.trigger(samples.slots[s_idx])
+        } else {
+            seq.tracks[ti].dma.trigger()
+        }
+    }
+    if seq.tracks[ti].rack_link {
+        seq.rack_note = note_f + seq.tracks[ti].table_pitch_st
+        seq.rack_vel = vel
+        seq.rack_gate = true
+        seq.rack_retrig = true
+    }
+}
+
+pub fn Sequencer.preview_note(mut seq: Sequencer, samples: SampleBank, trk: u32, note: f32, vel: f32, dur_ms: f32, sr: f32) {
+    let ti = (trk % MAX_TRACKS.to_u32()).to_u64()
+    let note_f = clampf(note, 24.0, 108.0)
+    let v = clampf(vel, 0.08, 1.25)
+    let dur_samps = (clampf(dur_ms, 40.0, 2000.0) * 0.001 * sr).to_u64()
+
+    seq.tracks[ti].note_midi = note_f
+    seq.tracks[ti].note_hz = midi_to_hz(note_f)
+    seq.tracks[ti].vel_gain = v
+    seq.tracks[ti].gate = true
+    seq.tracks[ti].gate_samples_left = if dur_samps < 256 { 256 } else { dur_samps }
+    seq.tracks[ti].fx_cmd = 0u8
+    seq.tracks[ti].fx_val = 0u8
+    seq.tracks[ti].fx_pitch_off = 0.0
+    seq.tracks[ti].fx_has_pan = false
+    seq.tracks[ti].table_vol_mul = 1.0
+    seq.tracks[ti].table_pitch_st = 0.0
+    seq.tracks[ti].table_shape_ov = 255u8
+    if seq.tracks[ti].default_table < MAX_TABLES.to_u8() {
+        seq.tracks[ti].table_id = seq.tracks[ti].default_table
+        seq.tracks[ti].table_row = 0u8
+        apply_table_tick(mut seq, ti)
+    } else {
+        seq.tracks[ti].table_id = 255u8
+    }
+
+    if ti == 0 || ti == 1 { seq.tracks[ti].pulse.trigger(); seq.tracks[ti].adsr.retrigger() }
+    else if ti == 2 { seq.tracks[ti].adsr.retrigger() }
+    else if ti == 3 { seq.tracks[ti].noise.trigger() }
+    else {
+        let vm = clampf(seq.tracks[ti].p0, 0.0, 13.0).to_u32()
+        if vm >= 6u32 {
+            let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+            seq.tracks[ti].smp.trigger(samples.slots[s_idx])
+        } else {
+            seq.tracks[ti].dma.trigger()
+        }
+    }
+    if seq.tracks[ti].rack_link {
+        seq.rack_note = note_f + seq.tracks[ti].table_pitch_st
+        seq.rack_vel = v
+        seq.rack_gate = true
+        seq.rack_retrig = true
+    }
+}
+
+pub fn Sequencer.silence_all(mut seq: Sequencer) {
+    seq.rack_gate = false
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t].gate = false
+        seq.tracks[t].gate_samples_left = 0
+        seq.tracks[t].table_id = 255u8
+        seq.tracks[t].adsr.stage = 0u32
+        seq.tracks[t].adsr.level = 0.0
+        seq.tracks[t].noise.env = 0.0
+        seq.tracks[t].dma.env = 0.0
+        seq.tracks[t].smp.active = false
+        seq.tracks[t].live_level = 0.0
+        seq.tracks[t].live_l = 0.0
+        seq.tracks[t].live_r = 0.0
+    }
+    for i in 0..DELAY_BUF_LEN {
+        seq.echo_l[i] = 0.0
+        seq.echo_r[i] = 0.0
+    }
+}
+
+/// Computes samples per 16th-note step (with swing offset on odd steps).
+priv fn step_duration_samples(bpm: f32, swing: f32, step_idx: u32, sr: f64) -> f64 {
+    let base = (60.0 / clampf(bpm, 40.0, 240.0).to_f64()) * 0.25 * sr
+    let sw = clampf(swing, 0.0, 0.45).to_f64() * 0.45
+    if (step_idx & 1u32) == 0u32 {
+        base * (1.0 + sw)
+    } else {
+        base * (1.0 - sw)
+    }
+}
+
+/// Applies one row of an LSDJ 16-step Tick Table to track `ti`.
+priv fn apply_table_tick(mut seq: Sequencer, ti: u64) {
+    let tid = seq.tracks[ti].table_id
+    if tid >= MAX_TABLES.to_u8() { return }
+    let row_i = (seq.tracks[ti].table_row & 15u8).to_u64()
+    let row = seq.tables[tid.to_u64()].rows[row_i]
+
+    if row.vol <= 15u8 {
+        seq.tracks[ti].table_vol_mul = row.vol.to_f32() * (1.0 / 15.0)
+    }
+    seq.tracks[ti].table_pitch_st = row.transpose.to_f32()
+    if row.shape <= 7u8 {
+        seq.tracks[ti].table_shape_ov = row.shape
+        if ti == 2 {
+            seq.tracks[2].wave.load_preset(row.shape.to_u32())
+        }
+    }
+
+    if row.hop == 254u8 {
+        // Kill / stop note & table
+        seq.tracks[ti].gate = false
+        seq.tracks[ti].gate_samples_left = 0
+        seq.tracks[ti].table_id = 255u8
+    } else if row.hop <= 15u8 {
+        seq.tracks[ti].table_row = row.hop
+    } else {
+        let next = row_i + 1
+        if next >= TABLE_ROWS {
+            seq.tracks[ti].table_id = 255u8
+        } else {
+            seq.tracks[ti].table_row = next.to_u8()
+        }
+    }
+}
+
+/// Steps all active LSDJ per-tick FX (`P`, `V`, `C`, `R`, `K`, `T`) at authentic 60 Hz VBlank rate.
+priv fn step_lsdj_ticks(mut seq: Sequencer, samples: SampleBank) {
+    for ti in 0..MAX_TRACKS {
+        if !seq.tracks[ti].gate && seq.tracks[ti].table_id >= MAX_TABLES.to_u8() { continue }
+        seq.tracks[ti].fx_tick_count += 1u32
+        let cmd = seq.tracks[ti].fx_cmd
+        let val = seq.tracks[ti].fx_val
+        let hi = ((val >> 4u8) & 15u8).to_u32()
+        let lo = (val & 15u8).to_u32()
+
+        if cmd == FX_PITCH {
+            // Signed pitch slide: val < 0x80 slides up, >= 0x80 slides down (two's complement i8-style)
+            let delta_st: f32 = if val < 128u8 {
+                val.to_f32() * 0.14
+            } else {
+                -((256u32 - val.to_u32()).to_f32()) * 0.14
+            }
+            seq.tracks[ti].fx_pitch_off = clampf(seq.tracks[ti].fx_pitch_off + delta_st, -36.0, 36.0)
+        } else if cmd == FX_VIB {
+            let spd = if hi == 0u32 { 4.0 } else { hi.to_f32() * 1.4 }
+            seq.tracks[ti].fx_vib_phase = wrap01(seq.tracks[ti].fx_vib_phase + spd * (1.0 / 60.0))
+        } else if cmd == FX_CHORD {
+            seq.tracks[ti].fx_chord_step = (seq.tracks[ti].fx_chord_step + 1u32) % 3u32
+        } else if cmd == FX_RETRIG {
+            let period = if lo == 0u32 { 2u32 } else { lo }
+            if (seq.tracks[ti].fx_tick_count % period) == 0u32 {
+                if ti == 0 || ti == 1 { seq.tracks[ti].pulse.trigger(); seq.tracks[ti].adsr.retrigger() }
+                else if ti == 2 { seq.tracks[ti].adsr.retrigger() }
+                else if ti == 3 { seq.tracks[ti].noise.trigger() }
+                else {
+                    let vm = clampf(seq.tracks[ti].p0, 0.0, 13.0).to_u32()
+                    if vm >= 6u32 {
+                        let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                        seq.tracks[ti].smp.trigger(samples.slots[s_idx])
+                    } else {
+                        seq.tracks[ti].dma.trigger()
+                    }
+                }
+            }
+        } else if cmd == FX_KILL {
+            let cut_at = if lo == 0u32 { 1u32 } else { lo }
+            if seq.tracks[ti].fx_tick_count >= cut_at {
+                seq.tracks[ti].gate = false
+                seq.tracks[ti].gate_samples_left = 0
+                if seq.tracks[ti].rack_link { seq.rack_gate = false }
+            }
+        }
+
+        if seq.tracks[ti].table_id < MAX_TABLES.to_u8() {
+            apply_table_tick(mut seq, ti)
+        }
+
+        if seq.tracks[ti].rack_link && seq.tracks[ti].gate {
+            seq.rack_note = seq.tracks[ti].note_midi + seq.tracks[ti].fx_pitch_off + seq.tracks[ti].table_pitch_st
+        }
+    }
+}
+
+/// Triggers all active tracks for `(pattern, step)`.
+priv fn trigger_step(mut seq: Sequencer, samples: SampleBank, pattern: u32, step: u32, step_len_samps: f64) {
+    for t in 0u32..MAX_TRACKS.to_u32() {
+        let cell = seq.steps[step_flat_idx(pattern, t, step)]
+        if cell.active {
+            let ti = t.to_u64()
+            let note_f = cell.note.to_f32()
+            let accent_mul: f32 = if cell.accent { 1.18 } else { 1.0 }
+            let vel = clampf((cell.velocity.to_f32() / 127.0) * accent_mul, 0.05, 1.25)
+            let gate_samps = (step_len_samps * cell.gate_steps.to_f64() * 0.86).to_u64()
+
+            seq.tracks[ti].note_midi = note_f
+            seq.tracks[ti].note_hz = midi_to_hz(note_f)
+            seq.tracks[ti].vel_gain = vel
+            seq.tracks[ti].gate = true
+            seq.tracks[ti].gate_samples_left = if gate_samps < 64 { 64 } else { gate_samps }
+
+            // Initialize per-step LSDJ FX state
+            seq.tracks[ti].fx_cmd = cell.fx_cmd
+            seq.tracks[ti].fx_val = cell.fx_val
+            seq.tracks[ti].fx_pitch_off = 0.0
+            seq.tracks[ti].fx_vib_phase = 0.0
+            seq.tracks[ti].fx_chord_step = 0u32
+            seq.tracks[ti].fx_tick_count = 0u32
+            seq.tracks[ti].table_vol_mul = 1.0
+            seq.tracks[ti].table_pitch_st = 0.0
+            seq.tracks[ti].table_shape_ov = 255u8
+
+            if cell.fx_cmd == FX_PAN {
+                seq.tracks[ti].fx_pan_override = (cell.fx_val.to_f32() / 127.5) - 1.0
+                seq.tracks[ti].fx_has_pan = true
+            } else {
+                seq.tracks[ti].fx_has_pan = false
+            }
+
+            if cell.fx_cmd == FX_TABLE {
+                seq.tracks[ti].table_id = cell.fx_val & 3u8
+                seq.tracks[ti].table_row = 0u8
+                apply_table_tick(mut seq, ti)
+            } else if seq.tracks[ti].default_table < MAX_TABLES.to_u8() {
+                seq.tracks[ti].table_id = seq.tracks[ti].default_table
+                seq.tracks[ti].table_row = 0u8
+                apply_table_tick(mut seq, ti)
+            } else {
+                seq.tracks[ti].table_id = 255u8
+            }
+
+            if ti == 0 || ti == 1 {
+                seq.tracks[ti].pulse.trigger()
+                seq.tracks[ti].adsr.retrigger()
+            } else if ti == 2 {
+                seq.tracks[ti].adsr.retrigger()
+            } else if ti == 3 {
+                seq.tracks[ti].noise.trigger()
+            } else {
+                let vm = clampf(seq.tracks[ti].p0, 0.0, 13.0).to_u32()
+                if vm >= 6u32 {
+                    let s_idx = ((vm - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                    seq.tracks[ti].smp.trigger(samples.slots[s_idx])
+                } else {
+                    seq.tracks[ti].dma.trigger()
+                }
+            }
+
+            if seq.tracks[ti].rack_link {
+                seq.rack_note = note_f + seq.tracks[ti].table_pitch_st
+                seq.rack_vel = vel
+                seq.rack_gate = true
+                seq.rack_retrig = true
+            }
+        }
+    }
+}
+
+/// Computes effective MIDI note for track `t` incorporating LSDJ `P` slide, `V` vibrato, `C` chord, and Table transpose.
+priv fn effective_track_note(tr: TrackVoice) -> f32 {
+    let st = tr.fx_pitch_off + tr.table_pitch_st
+    if tr.fx_cmd == FX_VIB {
+        let depth = (tr.fx_val & 15u8).to_f32() * 0.12
+        st = st + std.f32.sin(tr.fx_vib_phase * TAU_F32) * depth
+    } else if tr.fx_cmd == FX_CHORD {
+        let s = tr.fx_chord_step % 3u32
+        if s == 1u32 { st = st + ((tr.fx_val >> 4u8) & 15u8).to_f32() }
+        else if s == 2u32 { st = st + (tr.fx_val & 15u8).to_f32() }
+    }
+    tr.note_midi + st
+}
+
+priv fn effective_track_hz(tr: TrackVoice) -> f32 {
+    midi_to_hz(effective_track_note(tr))
+}
+
+/// Advances the 6-channel GBA sequencer by one audio frame and returns stereo `(L, R)`.
+pub fn Sequencer.step_frame(mut seq: Sequencer, samples: SampleBank, sr: f32) -> (f32, f32) {
+    let sr64 = sr.to_f64()
+
+    // Authentic 60 Hz NTSC VBlank tick clock for LSDJ FX & Tick Tables
+    let tick_period = sr64 / 60.0
+    seq.tick_sample_acc = seq.tick_sample_acc + 1.0
+    if seq.tick_sample_acc >= tick_period {
+        seq.tick_sample_acc = seq.tick_sample_acc - tick_period
+        step_lsdj_ticks(mut seq, samples)
+    }
+
+    if seq.playing {
+        let playing_pat = if seq.song_mode {
+            let bar = seq.cur_song_bar % (if seq.song_len == 0u32 { 1u32 } else { seq.song_len })
+            seq.song_order[bar.to_u64()].to_u32() % MAX_PATTERNS.to_u32()
+        } else {
+            seq.active_pattern % MAX_PATTERNS.to_u32()
+        }
+
+        let step_samps = step_duration_samples(seq.bpm, seq.swing, seq.cur_step, sr64)
+        seq.last_step_samps = step_samps
+        if seq.step_sample_acc <= 0.0 {
+            trigger_step(mut seq, samples, playing_pat, seq.cur_step, step_samps)
+        }
+        seq.step_sample_acc = seq.step_sample_acc + 1.0
+        if seq.step_sample_acc >= step_samps {
+            seq.step_sample_acc = seq.step_sample_acc - step_samps
+            let limit = if seq.step_count < 4u32 { 4u32 } else if seq.step_count > 32u32 { 32u32 } else { seq.step_count }
+            seq.cur_step = seq.cur_step + 1u32
+            if seq.cur_step >= limit {
+                seq.cur_step = 0u32
+                if seq.song_mode {
+                    let slen = if seq.song_len == 0u32 { 1u32 } else { seq.song_len }
+                    let eff_end = if seq.loop_end_bar == 0u32 || seq.loop_end_bar > slen { slen } else { seq.loop_end_bar }
+                    let eff_start = if seq.loop_start_bar >= eff_end { 0u32 } else { seq.loop_start_bar }
+                    seq.cur_song_bar = seq.cur_song_bar + 1u32
+                    if seq.cur_song_bar >= eff_end {
+                        if seq.loop_enabled {
+                            seq.cur_song_bar = eff_start
+                        } else {
+                            seq.cur_song_bar = eff_start
+                            seq.playing = false
+                            seq.rack_gate = false
+                        }
+                    }
+                } else if !seq.loop_enabled {
+                    seq.playing = false
+                    seq.rack_gate = false
+                }
+            }
+            if seq.playing {
+                let next_pat = if seq.song_mode {
+                    let bar = seq.cur_song_bar % (if seq.song_len == 0u32 { 1u32 } else { seq.song_len })
+                    seq.song_order[bar.to_u64()].to_u32() % MAX_PATTERNS.to_u32()
+                } else {
+                    seq.active_pattern % MAX_PATTERNS.to_u32()
+                }
+                let next_samps = step_duration_samples(seq.bpm, seq.swing, seq.cur_step, sr64)
+                trigger_step(mut seq, samples, next_pat, seq.cur_step, next_samps)
+            }
+        }
+    }
+
+    let any_solo: bool = false
+    for t in 0..MAX_TRACKS {
+        if seq.tracks[t].solo { any_solo = true }
+    }
+
+    let mix_l: f32 = 0.0
+    let mix_r: f32 = 0.0
+
+    for t in 0..MAX_TRACKS {
+        if seq.tracks[t].gate_samples_left > 0 {
+            seq.tracks[t].gate_samples_left -= 1
+            if seq.tracks[t].gate_samples_left == 0 {
+                seq.tracks[t].gate = false
+                if seq.tracks[t].rack_link {
+                    seq.rack_gate = false
+                }
+            }
+        }
+
+        let audible = if any_solo { seq.tracks[t].solo && !seq.tracks[t].mute } else { !seq.tracks[t].mute }
+        let skip_internal = seq.tracks[t].rack_link
+        let eff_hz = effective_track_hz(seq.tracks[t])
+        let tbl_vol = seq.tracks[t].table_vol_mul
+        let shape_ov = seq.tracks[t].table_shape_ov
+
+        let sig: f32 = 0.0
+        if t == 0 {
+            let env = seq.tracks[0].adsr.step(seq.tracks[0].gate, 3.0, seq.tracks[0].p3, seq.tracks[0].p4, 65.0, 1.0, sr)
+            let duty = if shape_ov <= 3u8 { shape_ov.to_u32() } else { clampf(seq.tracks[0].p0, 0.0, 3.0).to_u32() }
+            let osc = seq.tracks[0].pulse.step(eff_hz, duty, 0.0, seq.tracks[0].p1, seq.tracks[0].p2, 0u32, 0.0, 0.35, sr)
+            sig = osc * env * seq.tracks[0].vel_gain * tbl_vol
+        } else if t == 1 {
+            let env = seq.tracks[1].adsr.step(seq.tracks[1].gate, 3.0, seq.tracks[1].p3, seq.tracks[1].p4, 55.0, 1.0, sr)
+            let duty = if shape_ov <= 3u8 { shape_ov.to_u32() } else { clampf(seq.tracks[1].p0, 0.0, 3.0).to_u32() }
+            let arp_mode = if seq.tracks[1].fx_cmd == FX_CHORD { 0u32 } else { clampf(seq.tracks[1].p1, 0.0, 6.0).to_u32() }
+            let osc = seq.tracks[1].pulse.step(eff_hz, duty, 0.0, 0.0, 0.0, arp_mode, seq.tracks[1].p2, 0.35, sr)
+            sig = osc * env * seq.tracks[1].vel_gain * tbl_vol
+        } else if t == 2 {
+            let env = seq.tracks[2].adsr.step(seq.tracks[2].gate, 4.0, seq.tracks[2].p3, seq.tracks[2].p4, 70.0, 1.0, sr)
+            let osc = seq.tracks[2].wave.step(eff_hz, seq.tracks[2].p1, seq.tracks[2].p2, sr)
+            sig = osc * env * seq.tracks[2].vel_gain * tbl_vol
+        } else if t == 3 {
+            let note_shift = clampf((seq.tracks[3].note_midi + seq.tracks[3].table_pitch_st - 48.0) * (1.0 / 36.0), -0.4, 0.4)
+            let metallic = seq.tracks[3].p0 > 0.5 || seq.tracks[3].note_midi >= 72.0
+            let tone = clampf(seq.tracks[3].p1 + note_shift, 0.05, 0.98)
+            let osc = seq.tracks[3].noise.step(metallic, tone, seq.tracks[3].p2, seq.tracks[3].p3, seq.tracks[3].gate, sr)
+            sig = osc * seq.tracks[3].vel_gain * tbl_vol
+        } else if t == 4 {
+            let base_mode = clampf(seq.tracks[4].p0, 0.0, 13.0).to_u32()
+            let osc = if base_mode >= 6u32 {
+                let s_idx = ((base_mode - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                seq.tracks[4].smp.step(samples.slots[s_idx], effective_track_note(seq.tracks[4]), seq.tracks[4].gate, sr)
+            } else {
+                let mode = if base_mode <= 2u32 {
+                    if seq.tracks[4].note_midi < 48.0 { 0u32 }
+                    else if seq.tracks[4].note_midi < 60.0 { 1u32 }
+                    else { 2u32 }
+                } else {
+                    base_mode
+                }
+                let rate_idx = clampf(seq.tracks[4].p3, 0.0, 3.0).to_u32()
+                seq.tracks[4].dma.step(mode, eff_hz, seq.tracks[4].p1, seq.tracks[4].p2, rate_idx, seq.tracks[4].gate, sr)
+            }
+            sig = osc * seq.tracks[4].vel_gain * tbl_vol
+        } else {
+            let base_mode = clampf(seq.tracks[5].p0, 0.0, 13.0).to_u32()
+            let osc = if base_mode >= 6u32 {
+                let s_idx = ((base_mode - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                seq.tracks[5].smp.step(samples.slots[s_idx], effective_track_note(seq.tracks[5]), seq.tracks[5].gate, sr)
+            } else {
+                let rate_idx = clampf(seq.tracks[5].p3, 0.0, 3.0).to_u32()
+                seq.tracks[5].dma.step(base_mode, eff_hz, seq.tracks[5].p1, seq.tracks[5].p2, rate_idx, seq.tracks[5].gate, sr)
+            }
+            sig = osc * seq.tracks[5].vel_gain * tbl_vol
+        }
+
+        if audible && !skip_internal {
+            let eff_pan = if seq.tracks[t].fx_has_pan { seq.tracks[t].fx_pan_override } else { seq.tracks[t].pan }
+            let (gl, gr) = pan_gains(eff_pan)
+            let v = seq.tracks[t].volume
+            let tl = sig * gl * v
+            let tr = sig * gr * v
+            mix_l = mix_l + tl * 0.42
+            mix_r = mix_r + tr * 0.42
+            let al = clampf(std.f32.abs(tl), 0.0, 1.5)
+            let ar = clampf(std.f32.abs(tr), 0.0, 1.5)
+            seq.tracks[t].live_l = if al > seq.tracks[t].live_l { al } else { flush_denorm(seq.tracks[t].live_l * 0.999) }
+            seq.tracks[t].live_r = if ar > seq.tracks[t].live_r { ar } else { flush_denorm(seq.tracks[t].live_r * 0.999) }
+            let mag = if al > ar { al } else { ar }
+            seq.tracks[t].live_level = if mag > seq.tracks[t].live_level { mag } else { flush_denorm(seq.tracks[t].live_level * 0.999) }
+        } else if !skip_internal {
+            seq.tracks[t].live_l = flush_denorm(seq.tracks[t].live_l * 0.995)
+            seq.tracks[t].live_r = flush_denorm(seq.tracks[t].live_r * 0.995)
+            seq.tracks[t].live_level = flush_denorm(seq.tracks[t].live_level * 0.995)
+        }
+    }
+
+    // Subtle stereo GBA echo send (dotted-8th synced to BPM)
+    let mask = DELAY_BUF_LEN - 1
+    let d_samps = clampf((60.0 / clampf(seq.bpm, 40.0, 240.0)) * 0.75 * sr, 64.0, (DELAY_BUF_LEN - 4).to_f32()).to_u64()
+    let rl = (seq.echo_pos + DELAY_BUF_LEN - d_samps) & mask
+    let rr = (seq.echo_pos + DELAY_BUF_LEN - (d_samps * 2 / 3)) & mask
+    let tap_l = seq.echo_l[rl]
+    let tap_r = seq.echo_r[rr]
+    seq.echo_l[seq.echo_pos] = clampf(mix_l + tap_r * 0.30, -1.5, 1.5)
+    seq.echo_r[seq.echo_pos] = clampf(mix_r + tap_l * 0.30, -1.5, 1.5)
+    seq.echo_pos = (seq.echo_pos + 1) & mask
+
+    let wet_l = mix_l + tap_l * seq.echo_mix
+    let wet_r = mix_r + tap_r * seq.echo_mix
+
+    let out_l = if seq.gba_bits < 15.5 || seq.gba_rate < sr - 200.0 {
+        seq.crush_l.step(wet_l, seq.gba_bits, seq.gba_rate, 0.55, sr)
+    } else {
+        wet_l
+    }
+    let out_r = if seq.gba_bits < 15.5 || seq.gba_rate < sr - 200.0 {
+        seq.crush_r.step(wet_r, seq.gba_bits, seq.gba_rate, 0.55, sr)
+    } else {
+        wet_r
+    }
+    (soft_clip(out_l), soft_clip(out_r))
+}

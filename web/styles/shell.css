@@ -1,0 +1,764 @@
+/* ============================================================================
+   UNBRANDED TWIN STUDIO — SINGLE-WINDOW SHELL LAYOUT
+   Identical 68px permanent global chrome (44px header + 24px info footer)
+   shared 1:1 between Audio Sequencer and Pixel Editor.
+   Zero horizontal overflow at 1280×720 and 1440×900.
+   ============================================================================ */
+
+#daw-shell {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  overflow: hidden;
+  background: var(--surface-1);
+}
+
+/* 1. GLOBAL TRANSPORT & STUDIO HEADER (44px Desktop / Multi-Row Tablet & Mobile) */
+.daw-header {
+  min-height: var(--header-h);
+  background: var(--hw-panel-alt);
+  border-bottom: 1px solid var(--border-default);
+  box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.65), 0 2px 10px rgba(0, 0, 0, 0.42);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  min-width: 0;
+  z-index: 80;
+  position: relative;
+}
+
+/* Living arterial blood conduit along the top deck edge */
+.daw-header::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background-color: var(--blood-mid);
+  background-image: var(--blood-flow-h);
+  background-blend-mode: screen, multiply, screen, normal;
+  background-size: 240% 240%, 210% 210%, 180% 180%, 300% 100%;
+  animation: bloodCurrentH 8.5s ease-in-out infinite;
+  box-shadow: 0 1px 10px rgba(212, 21, 43, 0.4);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.hdr-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hdr-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border-default);
+  flex-shrink: 0;
+}
+
+.project-name-input {
+  width: 124px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  transition: border-color 120ms, background 120ms;
+}
+.project-name-input:hover {
+  border-color: var(--border-default);
+  background: var(--surface-1);
+}
+.project-name-input:focus {
+  outline: none;
+  border-color: var(--blood-bright);
+  background: var(--surface-0);
+}
+
+/* Mode Switcher (Recessed Hardware Selector Bank) */
+.view-switcher {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface-0);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+  box-shadow: var(--hw-bevel-recessed);
+}
+
+.view-tab {
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--r-xs);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  position: relative;
+  overflow: hidden;
+  transition: color 70ms, background 70ms, transform 45ms;
+}
+.view-tab:hover {
+  color: var(--ink-primary);
+  background: var(--hw-keycap-bg);
+  border-color: var(--border-default);
+  box-shadow: var(--hw-bevel-raised);
+}
+.view-tab:active {
+  transform: translateY(1px);
+}
+.view-tab.active {
+  background-color: var(--blood-mid);
+  background-image: var(--blood-flow-h);
+  background-blend-mode: screen, multiply, screen, normal;
+  background-size: 240% 240%, 210% 210%, 180% 180%, 300% 100%;
+  animation: bloodCurrentH 6.8s ease-in-out infinite;
+  color: var(--ink-on-accent);
+  border-color: var(--blood-bright);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 190, 198, 0.36), inset 0 -1px 0 rgba(34, 2, 6, 0.8), 0 0 12px var(--blood-glow);
+}
+
+/* Transport Cluster (Recessed Deck Well — identical across Sequencer & Pixel Editor) */
+.transport-cluster {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--surface-0);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  padding: 2px 4px;
+  flex-shrink: 0;
+  box-shadow: var(--hw-bevel-recessed);
+}
+
+/* Recessed Digital VFD Clock Window */
+.clock-readout {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--canvas-ink);
+  background: var(--canvas-bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.94), 0 1px 0 rgba(255, 255, 255, 0.05);
+  min-width: 62px;
+  text-align: center;
+  letter-spacing: 0.04em;
+}
+.clock-readout.is-playing {
+  color: var(--blood-crest);
+  border-color: rgba(212, 21, 43, 0.52);
+  text-shadow: 0 0 8px rgba(255, 66, 86, 0.65);
+}
+
+.bpm-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px;
+  height: 24px;
+  border-radius: var(--r-xs);
+  background: var(--canvas-bg);
+  border: 1px solid var(--border-subtle);
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.94), 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.bpm-field span {
+  font-size: 9.5px;
+  color: var(--blood-crest);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: ns-resize;
+  user-select: none;
+  touch-action: none;
+}
+.bpm-input {
+  width: 34px;
+  border: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: right;
+  color: var(--canvas-ink);
+  text-shadow: 0 0 6px rgba(255, 66, 86, 0.28);
+  -moz-appearance: textfield;
+}
+.bpm-input::-webkit-inner-spin-button,
+.bpm-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+}
+.bpm-input:focus {
+  outline: none;
+  color: var(--blood-crest);
+}
+
+/* Header Hardware Telemetry / Budget Readout Box (matching recessed CRT bezel) */
+.hdr-meter-box,
+.hdr-budget-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 7px;
+  height: 28px;
+  background: var(--canvas-bg);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-sm);
+  flex-shrink: 0;
+  box-shadow: var(--hw-crt-bezel);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--canvas-muted);
+}
+.hdr-budget-box {
+  cursor: pointer;
+}
+.hdr-budget-box:hover {
+  border-color: var(--border-strong);
+}
+.hdr-budget-box .budget-val {
+  color: var(--canvas-ink);
+  font-weight: 600;
+}
+.hdr-budget-box .badge-hw {
+  background: #141013;
+  border-color: #3d2428;
+  color: var(--blood-crest);
+}
+.hdr-budget-box.over-budget {
+  border-color: var(--signal-red);
+  color: var(--signal-red);
+  box-shadow: var(--hw-crt-bezel), 0 0 10px var(--blood-glow);
+}
+.hdr-budget-box.over-budget .budget-val {
+  color: var(--signal-red);
+}
+
+.hdr-scope-canvas {
+  width: 64px;
+  height: 20px;
+  display: block;
+}
+
+.hdr-vu-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 40px;
+}
+
+.vu-track-h {
+  height: 6px;
+  width: 100%;
+  background: #111115;
+  border-radius: 0;
+  overflow: hidden;
+  position: relative;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.vu-track-h::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: var(--hw-led-mask-h);
+  pointer-events: none;
+  z-index: 2;
+}
+.vu-fill-h {
+  height: 100%;
+  width: 0%;
+  background: var(--signal-green);
+  box-shadow: 0 0 6px rgba(34, 197, 94, 0.45);
+  transition: width 40ms linear;
+}
+.vu-fill-h.is-hot {
+  background: var(--signal-amber);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);
+}
+.vu-fill-h.is-clip {
+  background: var(--signal-red);
+  box-shadow: 0 0 8px rgba(255, 51, 75, 0.72);
+}
+
+.clip-dot {
+  width: 7px;
+  height: 14px;
+  border-radius: 0;
+  background: #18181f;
+  border: 1px solid var(--border-default);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.85);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.clip-dot.clipped {
+  background: linear-gradient(180deg, #ff8594 0%, #e11d36 55%, #7c0815 100%);
+  border-color: #ff6b7c;
+  box-shadow: 0 0 9px rgba(255, 51, 75, 0.85);
+}
+
+/* 2. MAIN 3-ZONE BODY */
+.daw-body {
+  display: grid;
+  grid-template-columns: var(--browser-w) minmax(0, 1fr) var(--inspector-w);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--surface-1);
+  position: relative;
+}
+
+.drawer-scrim {
+  display: none;
+}
+
+#daw-shell.browser-closed .daw-body {
+  grid-template-columns: 0px minmax(0, 1fr) var(--inspector-w);
+}
+#daw-shell.inspector-closed .daw-body {
+  grid-template-columns: var(--browser-w) minmax(0, 1fr) 0px;
+}
+#daw-shell.browser-closed.inspector-closed .daw-body {
+  grid-template-columns: 0px minmax(0, 1fr) 0px;
+}
+
+/* Left Asset Browser Rail */
+.daw-browser {
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+#daw-shell.browser-closed .daw-browser {
+  border-right: none;
+}
+
+/* Center Primary Workspace */
+.daw-stage {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface-1);
+  position: relative;
+}
+
+.stage-view {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.stage-view.active {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Right Context Inspector Rail */
+.daw-inspector {
+  background: var(--surface-2);
+  border-left: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+#daw-shell.inspector-closed .daw-inspector {
+  border-left: none;
+}
+
+/* 3. COLLAPSIBLE BOTTOM DRAWERS (Piano Drawer / Animation Timeline Dock) */
+.piano-drawer {
+  height: 54px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-default);
+  display: flex;
+  align-items: stretch;
+  overflow: hidden;
+}
+.piano-drawer[hidden] {
+  display: none;
+}
+
+.timeline-dock {
+  background: var(--surface-2);
+  border-top: 1px solid var(--border-default);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  height: 152px;
+}
+.timeline-dock[hidden] {
+  display: none;
+}
+
+/* 4. BOTTOM INFO & LIVE TELEMETRY FOOTER (24px Desktop / Safe-Area Mobile) */
+.daw-footer {
+  min-height: var(--footer-h);
+  background: var(--hw-panel-bg);
+  border-top: 1px solid var(--border-default);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px max(10px, env(safe-area-inset-right, 0px)) calc(2px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+  gap: 12px;
+  font-size: 11px;
+  color: var(--ink-secondary);
+  z-index: 50;
+}
+
+.footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.footer-info-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-secondary);
+}
+
+.footer-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.status-led-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink-secondary);
+  cursor: pointer;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.status-led-pill:hover {
+  color: var(--ink-primary);
+}
+.status-led-pill.static {
+  cursor: default;
+}
+.status-led-pill.static:hover {
+  color: var(--ink-secondary);
+}
+
+.led-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 0;
+  background: #23232a;
+  border: 1px solid rgba(0, 0, 0, 0.72);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 1px 0 rgba(255, 255, 255, 0.06);
+  flex-shrink: 0;
+}
+[data-theme='light'] .led-dot {
+  background: #c5c1ba;
+  border-color: rgba(0, 0, 0, 0.25);
+}
+.led-dot.green {
+  background: linear-gradient(180deg, #6ef79f 0%, #22c55e 55%, #12803a 100%);
+  border-color: #15803d;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 0 8px rgba(34, 197, 94, 0.72);
+}
+.led-dot.amber {
+  background: linear-gradient(180deg, #fde047 0%, #f59e0b 55%, #b45309 100%);
+  border-color: #b45309;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 0 8px rgba(245, 158, 11, 0.72);
+}
+.led-dot.red {
+  background: linear-gradient(180deg, #ff7b8a 0%, #ef1d35 55%, #8f0a19 100%);
+  border-color: #a60c1e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 0 9px rgba(255, 51, 75, 0.85);
+}
+.led-dot.cyan {
+  background: linear-gradient(180deg, #ff7b8a 0%, #d4152b 55%, #740814 100%);
+  border-color: #9e0f20;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 0 8px rgba(212, 21, 43, 0.82);
+}
+
+/* Responsive Tightening for 1280×720 — Zero Horizontal Clipping */
+@media (max-width: 1380px) {
+  :root {
+    --browser-w: 196px;
+    --inspector-w: 230px;
+  }
+  .daw-header {
+    gap: 4px;
+    padding: 0 7px;
+  }
+  .hdr-group {
+    gap: 3px;
+  }
+  .project-name-input {
+    width: 96px;
+  }
+  .view-tab {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+  .clock-readout {
+    min-width: 54px;
+    padding: 0 4px;
+    font-size: 11px;
+  }
+  .hdr-scope-canvas {
+    width: 40px;
+  }
+  .hdr-vu-pair {
+    width: 24px;
+  }
+  .hdr-budget-box .budget-extra {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .hdr-scope-canvas,
+  .hdr-budget-box {
+    display: none;
+  }
+  .project-name-input {
+    width: 82px;
+  }
+}
+
+/* ============================================================================
+   TABLET & COMPACT LANDSCAPE (<= 1100px)
+   - Full-width stage + elevated slide-over Browser & Inspector drawers + scrim
+   - Clean 2-row hardware header (Controls + Transport row / Full-width Tabs row)
+   ============================================================================ */
+@media (max-width: 1100px) {
+  .daw-header {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 6px;
+    padding: calc(5px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 5px max(8px, env(safe-area-inset-left, 0px));
+  }
+  .daw-header .hdr-left {
+    order: 1;
+    flex-shrink: 0;
+  }
+  .daw-header .transport-cluster {
+    order: 2;
+    flex-shrink: 0;
+  }
+  .daw-header .hdr-right {
+    order: 3;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  .daw-header .view-switcher {
+    order: 10;
+    flex: 1 0 100%;
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .daw-header .view-switcher::-webkit-scrollbar {
+    display: none;
+  }
+  .daw-header .view-tab {
+    flex: 1 0 auto;
+    justify-content: center;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 11.5px;
+  }
+  .hdr-meter-box,
+  .hdr-budget-box {
+    display: none;
+  }
+  .project-name-input {
+    width: 92px;
+  }
+
+  /* 100% Stage Width + Elevated Slide-Over Overlay Rails */
+  .daw-body,
+  #daw-shell.browser-closed .daw-body,
+  #daw-shell.inspector-closed .daw-body,
+  #daw-shell.browser-closed.inspector-closed .daw-body {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+
+  .daw-browser,
+  .daw-inspector {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: min(300px, 86vw);
+    max-width: 86vw;
+    z-index: 65;
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.72);
+    transition: transform 180ms cubic-bezier(0.2, 0.85, 0.25, 1), opacity 140ms ease;
+    will-change: transform;
+  }
+  .daw-browser {
+    left: 0;
+    border-right: 1px solid var(--border-strong);
+    transform: translateX(0);
+    opacity: 1;
+  }
+  .daw-inspector {
+    right: 0;
+    border-left: 1px solid var(--border-strong);
+    transform: translateX(0);
+    opacity: 1;
+  }
+  #daw-shell.browser-closed .daw-browser {
+    transform: translateX(-105%);
+    opacity: 0;
+    pointer-events: none;
+    border-right: none;
+  }
+  #daw-shell.inspector-closed .daw-inspector {
+    transform: translateX(105%);
+    opacity: 0;
+    pointer-events: none;
+    border-left: none;
+  }
+
+  .drawer-scrim {
+    display: none;
+    position: absolute;
+    inset: 0;
+    z-index: 60;
+    background: rgba(5, 4, 6, 0.56);
+    backdrop-filter: blur(1.5px);
+    cursor: pointer;
+  }
+  #daw-shell:not(.browser-closed) .drawer-scrim,
+  #daw-shell:not(.inspector-closed) .drawer-scrim {
+    display: block;
+  }
+
+  .piano-drawer {
+    height: 74px;
+  }
+  .timeline-dock {
+    height: 138px;
+  }
+  .footer-left {
+    max-width: 44%;
+  }
+}
+
+/* ============================================================================
+   MOBILE & NARROW PORTRAIT (<= 700px)
+   - 3-tier zero-overflow header (Actions / Full-width Transport / Scrollable Tabs)
+   - Compact live-status footer (hides desktop hover hints)
+   - Touch-sized controls and full-screen-friendly overlays
+   ============================================================================ */
+@media (max-width: 700px) {
+  .daw-header {
+    padding: calc(4px + env(safe-area-inset-top, 0px)) max(6px, env(safe-area-inset-right, 0px)) 4px max(6px, env(safe-area-inset-left, 0px));
+    gap: 4px;
+  }
+  .daw-header .hdr-left {
+    order: 1;
+    gap: 3px;
+  }
+  .daw-header .hdr-right {
+    order: 2;
+    margin-left: auto;
+    gap: 3px;
+  }
+  .daw-header .transport-cluster {
+    order: 5;
+    flex: 1 0 100%;
+    width: 100%;
+    justify-content: space-between;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 3px 5px;
+    gap: 4px;
+  }
+  .daw-header .transport-cluster::-webkit-scrollbar {
+    display: none;
+  }
+  .daw-header .view-switcher {
+    order: 10;
+  }
+  .daw-header .hdr-sep,
+  .daw-header .hdr-hide-mobile {
+    display: none !important;
+  }
+  .project-name-input {
+    width: 74px;
+    font-size: 11px;
+    padding: 0 5px;
+  }
+  .daw-browser,
+  .daw-inspector {
+    width: min(310px, 90vw);
+    max-width: 90vw;
+  }
+  .piano-drawer {
+    height: 78px;
+  }
+  .timeline-dock {
+    height: 122px;
+  }
+  .daw-footer {
+    padding: 3px max(8px, env(safe-area-inset-right, 0px)) calc(3px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  .footer-left {
+    display: none;
+  }
+  .footer-right {
+    width: 100%;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .footer-right::-webkit-scrollbar {
+    display: none;
+  }
+  .footer-hide-mobile {
+    display: none !important;
+  }
+}
+
+@media (max-width: 420px) {
+  .project-name-input {
+    display: none;
+  }
+}

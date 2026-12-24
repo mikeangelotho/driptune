@@ -1,0 +1,10 @@
+/// `suborbitals_cli`: native Blood CLI for offline rendering of Suborbitals GBA SFX & music loops to `.wav`.
+Package {
+    name: "suborbitals_cli"
+    src: "src"
+    entry: "suborbitals_cli.main"
+    deps: [
+        Dep { name: "suborbitals_synth", source: .Path { path: "../engine" } }
+    ]
+    caps: [.Fs, .Stdio, .Env]
+}

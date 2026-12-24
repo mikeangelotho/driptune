@@ -1,0 +1,468 @@
+/// Factory Modular Patches & Multi-Pattern GBA Demo Songs for Suborbitals.
+namespace suborbitals_synth
+
+pub const PATCH_COUNT: u32 = 5u32
+pub const SONG_COUNT: u32 = 3u32
+
+/// Loads a clean, minimal, immediately playable starter patch (Pulse 1 -> ADSR -> Master Mixer) for "+ New Patch".
+pub fn load_init_patch(mut rack: ModularRack) {
+    rack.clear()
+    let p1 = rack.add_module_at(0u32, MOD_PULSE1)
+    let env = rack.add_module_at(1u32, MOD_ADSR)
+    let mix = rack.add_module_at(2u32, MOD_MIXER)
+
+    let _ = rack.set_param(p1, 0u32, 1.0)   // 25% pulse duty
+    let _ = rack.set_param(p1, 4u32, 0.82)
+    let _ = rack.set_param(env, 0u32, 4.0)
+    let _ = rack.set_param(env, 1u32, 180.0)
+    let _ = rack.set_param(env, 2u32, 0.62)
+    let _ = rack.set_param(env, 3u32, 180.0)
+    let _ = rack.set_param(mix, 4u32, 0.90)
+
+    let _ = rack.connect(env, 0u32, p1, 3u32, 1.0)
+    let _ = rack.connect(p1, 0u32, mix, 0u32, 1.0)
+}
+
+/// Resets the sequencer to a clean blank 4-bar song ready for fresh composition ("+ New Song").
+pub fn load_blank_song(mut seq: Sequencer, bpm: f32) {
+    seq.clear_all_patterns()
+    seq.reset_playhead()
+    seq.playing = false
+    seq.step_count = 16u32
+    seq.active_pattern = 0u32
+    seq.loop_enabled = true
+    seq.bpm = clampf(bpm, 40.0, 240.0)
+    seq.swing = 0.0
+    seq.echo_mix = 0.14
+    seq.gba_bits = 10.0
+    seq.gba_rate = 32768.0
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t] = default_track_voice(t)
+    }
+    for b in 0..MAX_SONG_BARS {
+        seq.song_order[b] = 0u8
+    }
+    seq.song_len = 4u32
+}
+
+/// Loads one of 5 ready-to-play Suborbitals modular synth racks.
+pub fn load_factory_patch(mut rack: ModularRack, preset_id: u32) {
+    rack.clear()
+    match preset_id % PATCH_COUNT {
+        // 0: ORBITAL LEAD — Classic GBA dual-pulse lead with LFO PWM, Filter & Orbit Echo
+        0u32 => {
+            let clk = rack.add_module_at(0u32, MOD_CLOCK)
+            let p1 = rack.add_module_at(1u32, MOD_PULSE1)
+            let p2 = rack.add_module_at(2u32, MOD_PULSE2)
+            let env = rack.add_module_at(3u32, MOD_ADSR)
+            let lfo = rack.add_module_at(4u32, MOD_LFO)
+            let flt = rack.add_module_at(5u32, MOD_FILTER)
+            let dly = rack.add_module_at(6u32, MOD_DELAY)
+            let mix = rack.add_module_at(7u32, MOD_MIXER)
+
+            let _ = rack.set_param(clk, 0u32, 2.0)
+            let _ = rack.set_param(clk, 4u32, 0.0) // Follow keyboard / song pitch
+            let _ = rack.set_param(p1, 0u32, 1.0)  // 25% duty
+            let _ = rack.set_param(p1, 4u32, 0.82)
+            let _ = rack.set_param(p2, 0u32, 0.0)  // 12.5% duty
+            let _ = rack.set_param(p2, 1u32, 2.0)  // Minor triad arp
+            let _ = rack.set_param(p2, 2u32, 24.0)
+            let _ = rack.set_param(p2, 4u32, 0.45)
+            let _ = rack.set_param(env, 0u32, 4.0)
+            let _ = rack.set_param(env, 1u32, 210.0)
+            let _ = rack.set_param(env, 2u32, 0.58)
+            let _ = rack.set_param(env, 3u32, 240.0)
+            let _ = rack.set_param(lfo, 1u32, 4.8)
+            let _ = rack.set_param(lfo, 2u32, 0.45)
+            let _ = rack.set_param(flt, 1u32, 3200.0)
+            let _ = rack.set_param(flt, 2u32, 2.4)
+            let _ = rack.set_param(dly, 0u32, 220.0)
+            let _ = rack.set_param(dly, 1u32, 0.42)
+            let _ = rack.set_param(dly, 3u32, 0.36)
+
+            let _ = rack.connect(env, 0u32, p1, 3u32, 1.0)
+            let _ = rack.connect(env, 0u32, p2, 3u32, 0.85)
+            let _ = rack.connect(lfo, 0u32, p1, 2u32, 0.65)
+            let _ = rack.connect(env, 0u32, flt, 1u32, 0.75)
+            let _ = rack.connect(p1, 0u32, flt, 0u32, 0.9)
+            let _ = rack.connect(p2, 0u32, flt, 0u32, 0.6)
+            let _ = rack.connect(flt, 0u32, dly, 0u32, 1.0)
+            let _ = rack.connect(dly, 0u32, mix, 0u32, 0.95)
+            let _ = rack.connect(dly, 1u32, mix, 1u32, 0.95)
+        }
+        // 1: GBA DIRECT FM — Crunchy 8-bit DMA FM Bell + Wave RAM Sub Bass + Clock Arp
+        1u32 => {
+            let clk = rack.add_module_at(0u32, MOD_CLOCK)
+            let dma = rack.add_module_at(1u32, MOD_DMA_PCM)
+            let wav = rack.add_module_at(2u32, MOD_WAVERAM)
+            let env = rack.add_module_at(3u32, MOD_ADSR)
+            let cr = rack.add_module_at(4u32, MOD_CRUSH)
+            let dly = rack.add_module_at(5u32, MOD_DELAY)
+            let mix = rack.add_module_at(6u32, MOD_MIXER)
+
+            let _ = rack.set_param(clk, 0u32, 4.0) // 16th note clock arp!
+            let _ = rack.set_param(clk, 4u32, 1.0)
+            let _ = rack.set_param(dma, 0u32, 4.0) // FM Bell
+            let _ = rack.set_param(dma, 1u32, 0.62)
+            let _ = rack.set_param(dma, 2u32, 310.0)
+            let _ = rack.set_param(dma, 3u32, 1.0) // 16384 Hz GBA DMA
+            let _ = rack.set_param(wav, 0u32, 3u32.to_f32())
+            let _ = rack.set_param(wav, 1u32, -12.0)
+            let _ = rack.set_param(cr, 0u32, 8.0)
+            let _ = rack.set_param(cr, 1u32, 16384.0)
+            let _ = rack.set_param(cr, 2u32, 0.5)
+
+            let _ = rack.connect(clk, 0u32, dma, 1u32, 1.0)
+            let _ = rack.connect(clk, 1u32, dma, 0u32, 1.0)
+            let _ = rack.connect(clk, 0u32, env, 0u32, 1.0)
+            let _ = rack.connect(env, 0u32, wav, 2u32, 1.0)
+            let _ = rack.connect(dma, 0u32, cr, 0u32, 0.9)
+            let _ = rack.connect(cr, 0u32, dly, 0u32, 1.0)
+            let _ = rack.connect(dly, 0u32, mix, 0u32, 0.9)
+            let _ = rack.connect(dly, 1u32, mix, 1u32, 0.9)
+            let _ = rack.connect(wav, 0u32, mix, 2u32, 0.72)
+        }
+        // 2: ZERO-G DRONE — Metroid Fusion atmospheric Choir Wave RAM + Dual LFO Sweep
+        2u32 => {
+            let wav = rack.add_module_at(0u32, MOD_WAVERAM)
+            let dma = rack.add_module_at(1u32, MOD_DMA_PCM)
+            let env = rack.add_module_at(2u32, MOD_ADSR)
+            let lfo1 = rack.add_module_at(3u32, MOD_LFO)
+            let lfo2 = rack.add_module_at(4u32, MOD_LFO)
+            let flt = rack.add_module_at(5u32, MOD_FILTER)
+            let dly = rack.add_module_at(6u32, MOD_DELAY)
+            let mix = rack.add_module_at(7u32, MOD_MIXER)
+
+            let _ = rack.set_param(wav, 0u32, 7.0) // Choir Pad
+            let _ = rack.set_param(wav, 2u32, 0.45)
+            let _ = rack.set_param(dma, 0u32, 5.0) // Retro Brass
+            let _ = rack.set_param(dma, 1u32, 0.35)
+            let _ = rack.set_param(dma, 5u32, 7.0) // Fifth harmony
+            let _ = rack.set_param(env, 0u32, 220.0)
+            let _ = rack.set_param(env, 1u32, 480.0)
+            let _ = rack.set_param(env, 2u32, 0.78)
+            let _ = rack.set_param(env, 3u32, 950.0)
+            let _ = rack.set_param(env, 4u32, 0.0) // Smooth pad env
+            let _ = rack.set_param(lfo1, 1u32, 0.45)
+            let _ = rack.set_param(lfo1, 2u32, 0.8)
+            let _ = rack.set_param(lfo2, 1u32, 4.2)
+            let _ = rack.set_param(lfo2, 2u32, 0.18)
+            let _ = rack.set_param(flt, 1u32, 1300.0)
+            let _ = rack.set_param(flt, 2u32, 3.6)
+            let _ = rack.set_param(dly, 0u32, 380.0)
+            let _ = rack.set_param(dly, 1u32, 0.62)
+            let _ = rack.set_param(dly, 3u32, 0.55)
+
+            let _ = rack.connect(lfo2, 0u32, wav, 0u32, 0.4)
+            let _ = rack.connect(env, 0u32, wav, 2u32, 1.0)
+            let _ = rack.connect(env, 0u32, dma, 3u32, 0.55)
+            let _ = rack.connect(wav, 0u32, flt, 0u32, 0.9)
+            let _ = rack.connect(dma, 0u32, flt, 0u32, 0.48)
+            let _ = rack.connect(lfo1, 0u32, flt, 1u32, 0.9)
+            let _ = rack.connect(flt, 0u32, dly, 0u32, 1.0)
+            let _ = rack.connect(dly, 0u32, mix, 0u32, 0.92)
+            let _ = rack.connect(dly, 1u32, mix, 1u32, 0.92)
+        }
+        // 3: RETRO BOSS BASS — Aggressive Wave Saw + Pulse Sub + Resonant Acid Filter + GBA Crush
+        3u32 => {
+            let clk = rack.add_module_at(0u32, MOD_CLOCK)
+            let wav = rack.add_module_at(1u32, MOD_WAVERAM)
+            let p1 = rack.add_module_at(2u32, MOD_PULSE1)
+            let env = rack.add_module_at(3u32, MOD_ADSR)
+            let flt = rack.add_module_at(4u32, MOD_FILTER)
+            let cr = rack.add_module_at(5u32, MOD_CRUSH)
+            let mix = rack.add_module_at(6u32, MOD_MIXER)
+
+            let _ = rack.set_param(clk, 0u32, 4.0)
+            let _ = rack.set_param(clk, 2u32, -1.0)
+            let _ = rack.set_param(clk, 4u32, 1.0)
+            let _ = rack.set_param(wav, 0u32, 1.0) // Sawtooth
+            let _ = rack.set_param(wav, 1u32, -12.0)
+            let _ = rack.set_param(p1, 0u32, 2.0)  // 50% square
+            let _ = rack.set_param(p1, 3u32, -12.0)
+            let _ = rack.set_param(env, 0u32, 2.0)
+            let _ = rack.set_param(env, 1u32, 140.0)
+            let _ = rack.set_param(env, 2u32, 0.25)
+            let _ = rack.set_param(env, 3u32, 90.0)
+            let _ = rack.set_param(flt, 1u32, 620.0)
+            let _ = rack.set_param(flt, 2u32, 4.8)
+            let _ = rack.set_param(flt, 3u32, 0.45)
+            let _ = rack.set_param(flt, 4u32, 0.9)
+            let _ = rack.set_param(cr, 0u32, 7.0)
+            let _ = rack.set_param(cr, 1u32, 14000.0)
+            let _ = rack.set_param(cr, 2u32, 0.55)
+
+            let _ = rack.connect(clk, 0u32, env, 0u32, 1.0)
+            let _ = rack.connect(clk, 1u32, wav, 0u32, 1.0)
+            let _ = rack.connect(clk, 1u32, p1, 0u32, 1.0)
+            let _ = rack.connect(env, 0u32, wav, 2u32, 1.0)
+            let _ = rack.connect(env, 0u32, p1, 3u32, 0.85)
+            let _ = rack.connect(env, 0u32, flt, 1u32, 1.0)
+            let _ = rack.connect(wav, 0u32, flt, 0u32, 0.95)
+            let _ = rack.connect(p1, 0u32, flt, 0u32, 0.7)
+            let _ = rack.connect(flt, 0u32, cr, 0u32, 1.0)
+            let _ = rack.connect(cr, 0u32, mix, 0u32, 1.0)
+            let _ = rack.connect(cr, 0u32, mix, 1u32, 1.0)
+        }
+        // 4: THRUSTER & LASER SFX RIG — Hybrid Noise LFSR + Pulse Sweep + DMA Kick
+        _ => {
+            let p1 = rack.add_module_at(0u32, MOD_PULSE1)
+            let nz = rack.add_module_at(1u32, MOD_NOISE)
+            let dma = rack.add_module_at(2u32, MOD_DMA_PCM)
+            let env = rack.add_module_at(3u32, MOD_ADSR)
+            let lfo = rack.add_module_at(4u32, MOD_LFO)
+            let flt = rack.add_module_at(5u32, MOD_FILTER)
+            let cr = rack.add_module_at(6u32, MOD_CRUSH)
+            let mix = rack.add_module_at(7u32, MOD_MIXER)
+
+            let _ = rack.set_param(p1, 0u32, 0.0)
+            let _ = rack.set_param(p1, 1u32, -24.0)
+            let _ = rack.set_param(p1, 2u32, 210.0)
+            let _ = rack.set_param(nz, 0u32, 0.0)
+            let _ = rack.set_param(nz, 1u32, 0.32)
+            let _ = rack.set_param(nz, 2u32, -0.45)
+            let _ = rack.set_param(nz, 3u32, 540.0)
+            let _ = rack.set_param(dma, 0u32, 0.0) // Kick punch
+            let _ = rack.set_param(dma, 2u32, 320.0)
+            let _ = rack.set_param(env, 0u32, 3.0)
+            let _ = rack.set_param(env, 1u32, 260.0)
+            let _ = rack.set_param(env, 2u32, 0.15)
+            let _ = rack.set_param(env, 3u32, 180.0)
+            let _ = rack.set_param(lfo, 1u32, 20.0)
+            let _ = rack.set_param(lfo, 2u32, 0.35)
+            let _ = rack.set_param(flt, 1u32, 2400.0)
+            let _ = rack.set_param(flt, 2u32, 3.0)
+            let _ = rack.set_param(cr, 0u32, 6.0)
+            let _ = rack.set_param(cr, 1u32, 12000.0)
+            let _ = rack.set_param(cr, 2u32, 0.72)
+
+            let _ = rack.connect(lfo, 0u32, p1, 0u32, 0.6)
+            let _ = rack.connect(env, 0u32, p1, 3u32, 1.0)
+            let _ = rack.connect(p1, 0u32, flt, 0u32, 0.85)
+            let _ = rack.connect(nz, 0u32, flt, 0u32, 0.9)
+            let _ = rack.connect(dma, 0u32, cr, 0u32, 0.8)
+            let _ = rack.connect(flt, 0u32, cr, 0u32, 0.95)
+            let _ = rack.connect(cr, 0u32, mix, 0u32, 1.0)
+            let _ = rack.connect(cr, 0u32, mix, 1u32, 1.0)
+        }
+    }
+}
+
+/// Helper to program a step cleanly inside factory songs.
+priv fn put(mut seq: Sequencer, pat: u32, trk: u32, stp: u32, note: u8, vel: u8, gate: u8, acc: bool) {
+    seq.set_step(pat, trk, stp, true, note, vel, gate, acc)
+}
+
+/// Loads one of 3 complete multi-pattern Suborbitals GBA soundtrack demos.
+pub fn load_factory_song(mut seq: Sequencer, song_id: u32) {
+    seq.clear_all_patterns()
+    seq.reset_playhead()
+    seq.step_count = 16u32
+    seq.active_pattern = 0u32
+    seq.loop_enabled = true
+
+    for t in 0..MAX_TRACKS {
+        seq.tracks[t] = default_track_voice(t)
+    }
+
+    match song_id % SONG_COUNT {
+        // 0: ORBITAL ASCENT — 136 BPM D minor soaring GBA sci-fi action soundtrack (4 patterns A-D)
+        0u32 => {
+            seq.bpm = 136.0
+            seq.swing = 0.06
+            seq.echo_mix = 0.18
+            seq.gba_bits = 10.0
+            seq.gba_rate = 32768.0
+            // Tune tracks
+            seq.set_track_param(0u32, 5u32, 1.0)   // CH1 25% Pulse
+            seq.set_track_param(1u32, 5u32, 0.0)   // CH2 12.5% Pulse
+            seq.set_track_param(1u32, 6u32, 2.0)   // Minor Arp
+            seq.set_track_param(1u32, 7u32, 28.0)
+            seq.set_track_param(2u32, 5u32, 3.0)   // Wave RAM Sub Pulse
+            seq.set_track_param(5u32, 5u32, 4.0)   // DMA B: FM Bell
+
+            // Pattern 0 (Dm): Heroic Orbit Motif A (with authentic LSDJ FX commands!)
+            put(mut seq, 0u32, 0u32, 0u32, 62u8, 112u8, 2u8, true)   // D4
+            put(mut seq, 0u32, 0u32, 3u32, 65u8, 100u8, 1u8, false)  // F4
+            put(mut seq, 0u32, 0u32, 4u32, 69u8, 115u8, 2u8, true)   // A4
+            put(mut seq, 0u32, 0u32, 6u32, 72u8, 104u8, 2u8, false)  // C5
+            put(mut seq, 0u32, 0u32, 8u32, 74u8, 120u8, 3u8, true)   // D5 + Vibrato!
+            seq.set_step_fx(0u32, 0u32, 8u32, FX_VIB, 0x53u8)
+            put(mut seq, 0u32, 0u32, 11u32, 72u8, 98u8, 1u8, false)  // C5
+            put(mut seq, 0u32, 0u32, 12u32, 69u8, 110u8, 2u8, false) // A4
+            put(mut seq, 0u32, 0u32, 14u32, 67u8, 102u8, 2u8, false) // G4
+
+            // CH2 Arp chords using LSDJ `C37` (Minor) / `C47` (Major) chord commands!
+            put(mut seq, 0u32, 1u32, 0u32, 62u8, 76u8, 4u8, false)
+            seq.set_step_fx(0u32, 1u32, 0u32, FX_CHORD, 0x37u8)
+            put(mut seq, 0u32, 1u32, 4u32, 62u8, 72u8, 4u8, false)
+            seq.set_step_fx(0u32, 1u32, 4u32, FX_CHORD, 0x37u8)
+            put(mut seq, 0u32, 1u32, 8u32, 65u8, 78u8, 4u8, false)
+            seq.set_step_fx(0u32, 1u32, 8u32, FX_CHORD, 0x47u8)
+            put(mut seq, 0u32, 1u32, 12u32, 60u8, 74u8, 4u8, false)
+            seq.set_step_fx(0u32, 1u32, 12u32, FX_CHORD, 0x47u8)
+
+            // CH3 Wave RAM Bassline (octave pumping Dm)
+            let bass0: [u8; 16] = [38u8, 50u8, 38u8, 38u8, 50u8, 38u8, 41u8, 53u8, 43u8, 55u8, 43u8, 43u8, 45u8, 57u8, 48u8, 45u8]
+            for s in 0u32..16u32 {
+                put(mut seq, 0u32, 2u32, s, bass0[s.to_u64()], if (s & 3u32) == 0u32 { 114u8 } else { 92u8 }, 1u8, (s & 3u32) == 0u32)
+            }
+
+            // CH4 LFSR Hats & CH5 DMA Kick/Snare
+            for s in 0u32..16u32 {
+                if (s & 1u32) == 1u32 {
+                    put(mut seq, 0u32, 3u32, s, 68u8, 78u8, 1u8, false)
+                }
+                if s == 0u32 || s == 6u32 || s == 8u32 || s == 10u32 {
+                    put(mut seq, 0u32, 4u32, s, 36u8, 122u8, 1u8, true) // Kick
+                }
+                if s == 4u32 || s == 12u32 {
+                    put(mut seq, 0u32, 4u32, s, 52u8, 114u8, 1u8, true) // Snare
+                }
+            }
+            // CH6 DMA FM Bell accents with stereo LSDJ pan commands
+            put(mut seq, 0u32, 5u32, 0u32, 74u8, 86u8, 2u8, false)
+            seq.set_step_fx(0u32, 5u32, 0u32, FX_PAN, 0x38u8)
+            put(mut seq, 0u32, 5u32, 8u32, 81u8, 92u8, 2u8, true)
+            seq.set_step_fx(0u32, 5u32, 8u32, FX_PAN, 0xC8u8)
+            put(mut seq, 0u32, 5u32, 14u32, 79u8, 84u8, 2u8, false)
+            seq.set_step_fx(0u32, 5u32, 14u32, FX_RETRIG, 0x03u8)
+
+            // Pattern 1 (Bb -> C): Lift & Response B
+            seq.copy_pattern(0u32, 1u32)
+            // Rewrite melody & bass for Pat 1
+            for s in 0u32..16u32 {
+                seq.set_step(1u32, 0u32, s, false, 60u8, 100u8, 1u8, false)
+                seq.set_step(1u32, 2u32, s, false, 38u8, 100u8, 1u8, false)
+            }
+            put(mut seq, 1u32, 0u32, 0u32, 70u8, 114u8, 2u8, true)   // Bb4
+            put(mut seq, 1u32, 0u32, 2u32, 69u8, 100u8, 2u8, false)  // A4
+            put(mut seq, 1u32, 0u32, 4u32, 67u8, 110u8, 2u8, true)   // G4
+            put(mut seq, 1u32, 0u32, 6u32, 65u8, 102u8, 2u8, false)  // F4
+            put(mut seq, 1u32, 0u32, 8u32, 67u8, 118u8, 2u8, true)   // G4
+            put(mut seq, 1u32, 0u32, 10u32, 72u8, 114u8, 2u8, false) // C5
+            put(mut seq, 1u32, 0u32, 12u32, 76u8, 122u8, 2u8, true)  // E5
+            put(mut seq, 1u32, 0u32, 14u32, 74u8, 108u8, 2u8, false) // D5
+            let bass1: [u8; 16] = [34u8, 46u8, 34u8, 34u8, 46u8, 34u8, 36u8, 48u8, 36u8, 48u8, 36u8, 36u8, 48u8, 36u8, 43u8, 45u8]
+            for s in 0u32..16u32 {
+                put(mut seq, 1u32, 2u32, s, bass1[s.to_u64()], if (s & 3u32) == 0u32 { 114u8 } else { 92u8 }, 1u8, (s & 3u32) == 0u32)
+            }
+
+            // Pattern 2: High Orbit Chorus C
+            seq.copy_pattern(0u32, 2u32)
+            for s in 0u32..16u32 { seq.set_step(2u32, 0u32, s, false, 60u8, 100u8, 1u8, false) }
+            put(mut seq, 2u32, 0u32, 0u32, 77u8, 120u8, 2u8, true)   // F5
+            put(mut seq, 2u32, 0u32, 2u32, 76u8, 106u8, 2u8, false)  // E5
+            put(mut seq, 2u32, 0u32, 4u32, 74u8, 118u8, 2u8, true)   // D5
+            put(mut seq, 2u32, 0u32, 6u32, 72u8, 104u8, 2u8, false)  // C5
+            put(mut seq, 2u32, 0u32, 8u32, 74u8, 122u8, 2u8, true)   // D5
+            put(mut seq, 2u32, 0u32, 10u32, 77u8, 116u8, 2u8, false) // F5
+            put(mut seq, 2u32, 0u32, 12u32, 81u8, 126u8, 3u8, true)  // A5
+            put(mut seq, 2u32, 0u32, 15u32, 79u8, 104u8, 1u8, false) // G5
+            put(mut seq, 2u32, 4u32, 14u32, 52u8, 110u8, 1u8, false) // Fill snare
+
+            // Pattern 3: Turnaround D
+            seq.copy_pattern(1u32, 3u32)
+            put(mut seq, 3u32, 4u32, 13u32, 52u8, 100u8, 1u8, false)
+            put(mut seq, 3u32, 4u32, 14u32, 52u8, 112u8, 1u8, true)
+            put(mut seq, 3u32, 4u32, 15u32, 36u8, 122u8, 1u8, true)
+
+            seq.song_order[0] = 0u8
+            seq.song_order[1] = 1u8
+            seq.song_order[2] = 0u8
+            seq.song_order[3] = 2u8
+            seq.song_order[4] = 0u8
+            seq.song_order[5] = 1u8
+            seq.song_order[6] = 2u8
+            seq.song_order[7] = 3u8
+            seq.song_len = 8u32
+        }
+        // 1: TELEMETRY BAY — 108 BPM F minor moody hangar / mission map theme
+        1u32 => {
+            seq.bpm = 108.0
+            seq.swing = 0.08
+            seq.echo_mix = 0.28
+            seq.gba_bits = 10.0
+            seq.gba_rate = 22050.0
+            seq.set_track_param(0u32, 5u32, 2.0)   // 50% hollow square
+            seq.set_track_param(2u32, 5u32, 7.0)   // Choir Wave RAM
+            seq.set_track_param(3u32, 5u32, 1.0)   // 7-bit metallic clicks
+            seq.set_track_param(5u32, 5u32, 4.0)   // FM Bell
+
+            put(mut seq, 0u32, 0u32, 0u32, 65u8, 96u8, 3u8, true)
+            put(mut seq, 0u32, 0u32, 6u32, 68u8, 92u8, 2u8, false)
+            put(mut seq, 0u32, 0u32, 10u32, 72u8, 104u8, 3u8, true)
+            put(mut seq, 0u32, 0u32, 14u32, 70u8, 88u8, 2u8, false)
+
+            put(mut seq, 0u32, 2u32, 0u32, 41u8, 108u8, 4u8, true)
+            put(mut seq, 0u32, 2u32, 4u32, 41u8, 92u8, 4u8, false)
+            put(mut seq, 0u32, 2u32, 8u32, 44u8, 106u8, 4u8, true)
+            put(mut seq, 0u32, 2u32, 12u32, 39u8, 98u8, 4u8, false)
+
+            put(mut seq, 0u32, 3u32, 2u32, 74u8, 65u8, 1u8, false)
+            put(mut seq, 0u32, 3u32, 7u32, 78u8, 70u8, 1u8, false)
+            put(mut seq, 0u32, 3u32, 11u32, 74u8, 65u8, 1u8, false)
+
+            put(mut seq, 0u32, 4u32, 0u32, 36u8, 112u8, 1u8, true)
+            put(mut seq, 0u32, 4u32, 10u32, 36u8, 100u8, 1u8, false)
+            put(mut seq, 0u32, 4u32, 8u32, 52u8, 90u8, 1u8, false)
+
+            put(mut seq, 0u32, 5u32, 0u32, 77u8, 92u8, 3u8, true)
+            put(mut seq, 0u32, 5u32, 4u32, 80u8, 84u8, 2u8, false)
+            put(mut seq, 0u32, 5u32, 8u32, 84u8, 96u8, 3u8, true)
+            put(mut seq, 0u32, 5u32, 12u32, 79u8, 82u8, 2u8, false)
+
+            seq.copy_pattern(0u32, 1u32)
+            put(mut seq, 1u32, 0u32, 0u32, 68u8, 100u8, 3u8, true)
+            put(mut seq, 1u32, 0u32, 8u32, 75u8, 110u8, 4u8, true)
+
+            seq.song_order[0] = 0u8
+            seq.song_order[1] = 0u8
+            seq.song_order[2] = 1u8
+            seq.song_order[3] = 1u8
+            seq.song_len = 4u32
+        }
+        // 2: KESSLER BOSS — 158 BPM E minor intense GBA boss battle
+        _ => {
+            seq.bpm = 158.0
+            seq.swing = 0.0
+            seq.echo_mix = 0.14
+            seq.gba_bits = 8.0
+            seq.gba_rate = 32768.0
+            seq.set_track_param(0u32, 5u32, 0.0)   // Biting 12.5% Pulse
+            seq.set_track_param(1u32, 6u32, 6.0)   // Diminished tension arp
+            seq.set_track_param(1u32, 7u32, 45.0)
+            seq.set_track_param(2u32, 5u32, 1.0)   // Crunchy Sawtooth bass
+            seq.set_track_param(5u32, 5u32, 5.0)   // DMA Retro Brass!
+
+            let lead: [u8; 16] = [64u8, 0u8, 67u8, 64u8, 70u8, 0u8, 71u8, 70u8, 67u8, 0u8, 64u8, 67u8, 71u8, 74u8, 76u8, 0u8]
+            let bass: [u8; 16] = [40u8, 40u8, 52u8, 40u8, 43u8, 43u8, 55u8, 43u8, 46u8, 46u8, 47u8, 47u8, 40u8, 43u8, 47u8, 46u8]
+            for s in 0u32..16u32 {
+                let ln = lead[s.to_u64()]
+                if ln > 0u8 { put(mut seq, 0u32, 0u32, s, ln, 118u8, 1u8, (s & 3u32) == 0u32) }
+                put(mut seq, 0u32, 2u32, s, bass[s.to_u64()], 116u8, 1u8, (s & 3u32) == 0u32)
+                put(mut seq, 0u32, 3u32, s, if (s & 1u32) == 0u32 { 64u8 } else { 76u8 }, 84u8, 1u8, false)
+                if s == 0u32 || s == 2u32 || s == 8u32 || s == 10u32 || s == 14u32 {
+                    put(mut seq, 0u32, 4u32, s, 36u8, 126u8, 1u8, true)
+                }
+                if s == 4u32 || s == 12u32 {
+                    put(mut seq, 0u32, 4u32, s, 52u8, 120u8, 1u8, true)
+                }
+            }
+            put(mut seq, 0u32, 1u32, 0u32, 64u8, 80u8, 4u8, false)
+            put(mut seq, 0u32, 1u32, 8u32, 70u8, 84u8, 4u8, false)
+            put(mut seq, 0u32, 5u32, 0u32, 52u8, 112u8, 4u8, true)
+            put(mut seq, 0u32, 5u32, 8u32, 58u8, 114u8, 4u8, true)
+            put(mut seq, 0u32, 5u32, 12u32, 59u8, 118u8, 4u8, true)
+
+            seq.copy_pattern(0u32, 1u32)
+            put(mut seq, 1u32, 5u32, 12u32, 64u8, 122u8, 4u8, true)
+
+            seq.song_order[0] = 0u8
+            seq.song_order[1] = 1u8
+            seq.song_order[2] = 0u8
+            seq.song_order[3] = 1u8
+            seq.song_len = 4u32
+        }
+    }
+}

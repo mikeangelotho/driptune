@@ -1,0 +1,659 @@
+/// Modular GBA Synthesizer Patchbay Graph (Modules, Patch Cables, Signal Flow, Delay Pool).
+namespace suborbitals_synth
+
+pub const MOD_CLOCK: u32 = 0u32
+pub const MOD_PULSE1: u32 = 1u32
+pub const MOD_PULSE2: u32 = 2u32
+pub const MOD_WAVERAM: u32 = 3u32
+pub const MOD_NOISE: u32 = 4u32
+pub const MOD_DMA_PCM: u32 = 5u32
+pub const MOD_ADSR: u32 = 6u32
+pub const MOD_LFO: u32 = 7u32
+pub const MOD_FILTER: u32 = 8u32
+pub const MOD_CRUSH: u32 = 9u32
+pub const MOD_DELAY: u32 = 10u32
+pub const MOD_MIXER: u32 = 11u32
+
+/// Internal 8-step modular arp pattern for `MOD_CLOCK` when in Internal Arp mode.
+const CLOCK_ARP_NOTES: [f32; 8] = [0.0, 3.0, 7.0, 12.0, 10.0, 7.0, 3.0, 5.0]
+
+@derive(Copy)
+pub struct Cable {
+    active: bool = false
+    src_mod: u32 = 0u32
+    src_port: u32 = 0u32
+    dst_mod: u32 = 0u32
+    dst_port: u32 = 0u32
+    amount: f32 = 1.0
+}
+
+@derive(Copy)
+pub struct Module {
+    active: bool = false
+    kind: u32 = 0u32
+    params: [f32; 8] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    out_vals: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    live_level: f32 = 0.0
+    prev_gate: bool = false
+    quick_env: f32 = 0.0
+    clk_phase: f32 = 0.0
+    clk_step: u32 = 0u32
+    delay_slot: u32 = 0u32
+    delay_pos: u64 = 0
+    delay_lp_l: f32 = 0.0
+    delay_lp_r: f32 = 0.0
+    speaker_lp_l: f32 = 0.0
+    speaker_lp_r: f32 = 0.0
+    pulse: PulseOsc = PulseOsc {}
+    wave: WaveRamOsc = WaveRamOsc {}
+    noise: LfsrNoise = LfsrNoise {}
+    dma: DirectPcmOsc = DirectPcmOsc {}
+    smp: SamplePlayer = SamplePlayer {}
+    adsr: AdsrEnv = AdsrEnv {}
+    lfo: LfoOsc = LfoOsc {}
+    flt: SvFilter = SvFilter {}
+    crush: GbaCrushFx = GbaCrushFx {}
+}
+
+/// Returns default parameter array for each module kind.
+pub fn default_module_params(kind: u32) -> [f32; 8] {
+    match kind {
+        // CLOCK: 0:div(1=16th), 1:gate_len, 2:oct_offset, 3:swing, 4:arp_enable
+        0u32 => [2.0, 0.55, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+        // PULSE1: 0:duty(0..3), 1:sweep_st, 2:sweep_ms, 3:detune, 4:level, 5:raw_gba
+        1u32 => [1.0, 0.0, 160.0, 0.0, 0.78, 0.35, 0.0, 0.0]
+        // PULSE2: 0:duty(0..3), 1:arp_mode, 2:arp_hz, 3:detune, 4:level, 5:raw_gba
+        2u32 => [0.0, 2.0, 30.0, 0.08, 0.72, 0.35, 0.0, 0.0]
+        // WAVERAM: 0:preset, 1:detune, 2:stepped, 3:level, 4:sub_oct
+        3u32 => [2.0, -12.0, 0.7, 0.82, 0.25, 0.0, 0.0, 0.0]
+        // NOISE: 0:metallic, 1:tone, 2:sweep, 3:decay_ms, 4:level
+        4u32 => [0.0, 0.55, -0.25, 220.0, 0.72, 0.0, 0.0, 0.0]
+        // DMA_PCM: 0:voice_mode, 1:tone, 2:decay_ms, 3:gba_rate, 4:level, 5:detune
+        5u32 => [4.0, 0.55, 380.0, 2.0, 0.8, 0.0, 0.0, 0.0]
+        // ADSR: 0:attack_ms, 1:decay_ms, 2:sustain, 3:release_ms, 4:stepped_4bit
+        6u32 => [6.0, 180.0, 0.55, 210.0, 1.0, 0.0, 0.0, 0.0]
+        // LFO: 0:shape, 1:rate_hz, 2:depth, 3:bipolar
+        7u32 => [0.0, 5.5, 0.35, 1.0, 0.0, 0.0, 0.0, 0.0]
+        // FILTER: 0:mode(0=LP,1=HP,2=BP), 1:cutoff_hz, 2:resonance, 3:drive, 4:env_amt
+        8u32 => [0.0, 2600.0, 2.2, 0.15, 0.5, 0.0, 0.0, 0.0]
+        // CRUSH: 0:bits, 1:rate_hz, 2:mix
+        9u32 => [8.0, 16384.0, 0.65, 0.0, 0.0, 0.0, 0.0, 0.0]
+        // DELAY: 0:time_ms, 1:feedback, 2:tone, 3:mix
+        10u32 => [210.0, 0.38, 0.65, 0.34, 0.0, 0.0, 0.0, 0.0]
+        // MIXER: 0:ch1, 1:ch2, 2:ch3, 3:ch4, 4:master, 5:gba_speaker_eq
+        _ => [0.85, 0.8, 0.75, 0.75, 0.85, 0.15, 0.0, 0.0]
+    }
+}
+
+pub fn Module.new(kind: u32, slot_seed: u32) -> Module {
+    let p = default_module_params(kind)
+    let wave_preset = if kind == MOD_WAVERAM { p[0].to_u32() } else { 0u32 }
+    Module {
+        active: true
+        kind: kind
+        params: p
+        delay_slot: slot_seed & 1u32
+        wave: WaveRamOsc.new(wave_preset)
+        lfo: LfoOsc.new(0x9E3779B9u32 ^ ((slot_seed & 255u32) * 7919u32))
+    }
+}
+
+pub struct ModularRack {
+    modules: [Module; 24]
+    cables: [Cable; 64]
+    delay_l0: Vec<f32>
+    delay_r0: Vec<f32>
+    delay_l1: Vec<f32>
+    delay_r1: Vec<f32>
+    next_delay_slot: u32
+}
+
+pub fn ModularRack.new() -> ModularRack {
+    ModularRack {
+        modules: [Module {}; 24]
+        cables: [Cable {}; 64]
+        delay_l0: Vec.filled(DELAY_BUF_LEN, 0.0)
+        delay_r0: Vec.filled(DELAY_BUF_LEN, 0.0)
+        delay_l1: Vec.filled(DELAY_BUF_LEN, 0.0)
+        delay_r1: Vec.filled(DELAY_BUF_LEN, 0.0)
+        next_delay_slot: 0u32
+    }
+}
+
+pub fn ModularRack.clear(mut r: ModularRack) {
+    for i in 0..MAX_MODULES {
+        r.modules[i] = Module {}
+    }
+    for i in 0..MAX_CABLES {
+        r.cables[i] = Cable {}
+    }
+    for i in 0..DELAY_BUF_LEN {
+        r.delay_l0[i] = 0.0
+        r.delay_r0[i] = 0.0
+        r.delay_l1[i] = 0.0
+        r.delay_r1[i] = 0.0
+    }
+    r.next_delay_slot = 0u32
+}
+
+/// Adds a module at a specific slot (or first free slot if `slot >= MAX_MODULES`), returning slot index or 255 on full.
+pub fn ModularRack.add_module_at(mut r: ModularRack, slot: u32, kind: u32) -> u32 {
+    let target: u64 = if slot.to_u64() < MAX_MODULES {
+        slot.to_u64()
+    } else {
+        let found: u64 = MAX_MODULES
+        for i in 0..MAX_MODULES {
+            if !r.modules[i].active && found == MAX_MODULES {
+                found = i
+            }
+        }
+        found
+    }
+    if target >= MAX_MODULES { return 255u32 }
+    let dslot = if kind == MOD_DELAY {
+        let s = r.next_delay_slot & 1u32
+        r.next_delay_slot = (r.next_delay_slot + 1u32) & 1u32
+        s
+    } else {
+        0u32
+    }
+    let m = Module.new(kind, target.to_u32() + 1u32)
+    m.delay_slot = dslot
+    r.modules[target] = m
+    target.to_u32()
+}
+
+pub fn ModularRack.remove_module(mut r: ModularRack, slot: u32) -> bool {
+    let idx = slot.to_u64()
+    if idx >= MAX_MODULES || !r.modules[idx].active { return false }
+    r.modules[idx] = Module {}
+    for i in 0..MAX_CABLES {
+        if r.cables[i].active && (r.cables[i].src_mod == slot || r.cables[i].dst_mod == slot) {
+            r.cables[i] = Cable {}
+        }
+    }
+    true
+}
+
+pub fn ModularRack.set_param(mut r: ModularRack, slot: u32, param_idx: u32, value: f32) -> bool {
+    let idx = slot.to_u64()
+    let p = param_idx.to_u64()
+    if idx >= MAX_MODULES || p >= MAX_PARAMS || !r.modules[idx].active { return false }
+    if !std.f32.is_finite(value) { return false }
+    r.modules[idx].params[p] = value
+    if r.modules[idx].kind == MOD_WAVERAM && p == 0 {
+        r.modules[idx].wave.load_preset(clampf(value, 0.0, 7.0).to_u32())
+    }
+    true
+}
+
+pub fn ModularRack.set_wave_ram(mut r: ModularRack, slot: u32, step_idx: u32, val4: u8) -> bool {
+    let idx = slot.to_u64()
+    if idx >= MAX_MODULES || !r.modules[idx].active || r.modules[idx].kind != MOD_WAVERAM { return false }
+    r.modules[idx].wave.set_sample(step_idx.to_u64(), val4)
+    true
+}
+
+pub fn ModularRack.apply_wave_op(mut r: ModularRack, slot: u32, op: u32, seed: u32) -> bool {
+    let idx = slot.to_u64()
+    if idx >= MAX_MODULES || !r.modules[idx].active || r.modules[idx].kind != MOD_WAVERAM { return false }
+    r.modules[idx].wave.apply_op(op, seed)
+    true
+}
+
+pub fn ModularRack.connect(
+    mut r: ModularRack,
+    src_mod: u32,
+    src_port: u32,
+    dst_mod: u32,
+    dst_port: u32,
+    amount: f32,
+) -> u32 {
+    if src_mod.to_u64() >= MAX_MODULES || dst_mod.to_u64() >= MAX_MODULES { return 255u32 }
+    if src_port.to_u64() >= MAX_PORTS || dst_port.to_u64() >= MAX_PORTS { return 255u32 }
+    if !r.modules[src_mod.to_u64()].active || !r.modules[dst_mod.to_u64()].active { return 255u32 }
+    if src_mod == dst_mod { return 255u32 }
+
+    // Update existing duplicate cable if already present
+    for i in 0..MAX_CABLES {
+        if r.cables[i].active
+            && r.cables[i].src_mod == src_mod
+            && r.cables[i].src_port == src_port
+            && r.cables[i].dst_mod == dst_mod
+            && r.cables[i].dst_port == dst_port
+        {
+            r.cables[i].amount = clampf(amount, -2.0, 2.0)
+            return i.to_u32()
+        }
+    }
+
+    for i in 0..MAX_CABLES {
+        if !r.cables[i].active {
+            r.cables[i] = Cable {
+                active: true
+                src_mod: src_mod
+                src_port: src_port
+                dst_mod: dst_mod
+                dst_port: dst_port
+                amount: clampf(amount, -2.0, 2.0)
+            }
+            return i.to_u32()
+        }
+    }
+    255u32
+}
+
+pub fn ModularRack.disconnect(mut r: ModularRack, cable_id: u32) -> bool {
+    let idx = cable_id.to_u64()
+    if idx >= MAX_CABLES || !r.cables[idx].active { return false }
+    r.cables[idx] = Cable {}
+    true
+}
+
+pub fn ModularRack.disconnect_pair(
+    mut r: ModularRack,
+    src_mod: u32,
+    src_port: u32,
+    dst_mod: u32,
+    dst_port: u32,
+) -> bool {
+    for i in 0..MAX_CABLES {
+        if r.cables[i].active
+            && r.cables[i].src_mod == src_mod
+            && r.cables[i].src_port == src_port
+            && r.cables[i].dst_mod == dst_mod
+            && r.cables[i].dst_port == dst_port
+        {
+            r.cables[i] = Cable {}
+            return true
+        }
+    }
+    false
+}
+
+/// Sums all cables arriving at `(dst_mod, dst_port)` and reports `(sum, connected, has_clock_src)`.
+priv fn gather_input(r: ModularRack, dst_mod: u32, dst_port: u32) -> (f32, bool, bool) {
+    let sum: f32 = 0.0
+    let connected: bool = false
+    let has_clock: bool = false
+    for i in 0..MAX_CABLES {
+        let c = r.cables[i]
+        if c.active && c.dst_mod == dst_mod && c.dst_port == dst_port {
+            let sm = c.src_mod.to_u64()
+            let sp = c.src_port.to_u64()
+            if sm < MAX_MODULES && sp < MAX_PORTS && r.modules[sm].active {
+                sum = sum + r.modules[sm].out_vals[sp] * c.amount
+                connected = true
+                if r.modules[sm].kind == MOD_CLOCK { has_clock = true }
+            }
+        }
+    }
+    (sum, connected, has_clock)
+}
+
+/// Evaluates one module for a single audio frame. Returns stereo `(left, right)` if it is a mixer.
+priv fn eval_module(
+    mut r: ModularRack,
+    idx: u64,
+    key_note: f32,
+    key_gate: bool,
+    key_vel: f32,
+    bpm: f32,
+    transport_playing: bool,
+    samples: SampleBank,
+    sr: f32,
+) -> (f32, f32) {
+    let m_id = idx.to_u32()
+    let kind = r.modules[idx].kind
+
+    if kind == MOD_CLOCK {
+        let div = clampf(r.modules[idx].params[0], 0.25, 8.0)
+        let gate_len = clampf(r.modules[idx].params[1], 0.08, 0.95)
+        let oct_off = clampf(r.modules[idx].params[2], -2.0, 2.0) * 12.0
+        let arp_on = r.modules[idx].params[4] > 0.5
+        let running = transport_playing || key_gate
+
+        if running {
+            let step_hz = (clampf(bpm, 40.0, 240.0) / 60.0) * div
+            let prev = r.modules[idx].clk_phase
+            r.modules[idx].clk_phase = prev + step_hz / sr
+            let trig: f32 = 0.0
+            if r.modules[idx].clk_phase >= 1.0 {
+                r.modules[idx].clk_phase = r.modules[idx].clk_phase - std.f32.floor(r.modules[idx].clk_phase)
+                r.modules[idx].clk_step = (r.modules[idx].clk_step + 1u32) & 7u32
+                trig = 1.0
+            }
+            let gate_v: f32 = if r.modules[idx].clk_phase < gate_len { 1.0 } else { 0.0 }
+            let arp_st: f32 = if arp_on { CLOCK_ARP_NOTES[r.modules[idx].clk_step.to_u64()] } else { 0.0 }
+            r.modules[idx].out_vals[0] = gate_v
+            r.modules[idx].out_vals[1] = (arp_st + oct_off) * (1.0 / 12.0)
+            r.modules[idx].out_vals[2] = trig
+        } else {
+            r.modules[idx].clk_phase = 0.0
+            r.modules[idx].clk_step = 0u32
+            r.modules[idx].out_vals[0] = 0.0
+            r.modules[idx].out_vals[1] = 0.0
+            r.modules[idx].out_vals[2] = 0.0
+        }
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_LFO {
+        let (_, sync_conn, _) = gather_input(r, m_id, 0u32)
+        let (sync_val, _, _) = gather_input(r, m_id, 0u32)
+        let sync_gate = if sync_conn { sync_val > 0.5 } else { false }
+        if sync_gate && !r.modules[idx].prev_gate {
+            r.modules[idx].lfo.phase = 0.0
+        }
+        r.modules[idx].prev_gate = sync_gate
+
+        let shape = clampf(r.modules[idx].params[0], 0.0, 3.0).to_u32()
+        let rate = r.modules[idx].params[1]
+        let depth = r.modules[idx].params[2]
+        let bipolar = r.modules[idx].params[3]
+        let cv = r.modules[idx].lfo.step(shape, rate, depth, bipolar, sr)
+        r.modules[idx].out_vals[0] = cv
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_ADSR {
+        let (g_in, g_conn, _) = gather_input(r, m_id, 0u32)
+        let gate = if g_conn { g_in > 0.5 } else { key_gate }
+        let att = r.modules[idx].params[0]
+        let dec = r.modules[idx].params[1]
+        let sus = r.modules[idx].params[2]
+        let rel = r.modules[idx].params[3]
+        let stepped = r.modules[idx].params[4]
+        let env = r.modules[idx].adsr.step(gate, att, dec, sus, rel, stepped, sr)
+        r.modules[idx].out_vals[0] = env
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_PULSE1 || kind == MOD_PULSE2 {
+        let (pitch_cv, _, pitch_is_clk) = gather_input(r, m_id, 0u32)
+        let (gate_in, gate_conn, _) = gather_input(r, m_id, 1u32)
+        let (pwm_cv, _, _) = gather_input(r, m_id, 2u32)
+        let (amp_cv, amp_conn, _) = gather_input(r, m_id, 3u32)
+
+        let gate = if gate_conn { gate_in > 0.5 } else { key_gate }
+        if gate && !r.modules[idx].prev_gate {
+            r.modules[idx].pulse.trigger()
+        }
+        r.modules[idx].prev_gate = gate
+
+        let pitch_scale: f32 = if pitch_is_clk { 12.0 } else { 4.0 }
+        let detune = r.modules[idx].params[3]
+        let hz = midi_to_hz(key_note + detune + pitch_cv * pitch_scale)
+        let duty = clampf(r.modules[idx].params[0], 0.0, 3.0).to_u32()
+        let level = clampf(r.modules[idx].params[4], 0.0, 1.5)
+        let raw_gba = r.modules[idx].params[5]
+
+        let sig = if kind == MOD_PULSE1 {
+            r.modules[idx].pulse.step(hz, duty, pwm_cv, r.modules[idx].params[1], r.modules[idx].params[2], 0u32, 0.0, raw_gba, sr)
+        } else {
+            let arp_mode = clampf(r.modules[idx].params[1], 0.0, 6.0).to_u32()
+            let arp_hz = r.modules[idx].params[2]
+            r.modules[idx].pulse.step(hz, duty, pwm_cv, 0.0, 0.0, arp_mode, arp_hz, raw_gba, sr)
+        }
+
+        let gain: f32 = if amp_conn {
+            clampf(amp_cv, 0.0, 1.5)
+        } else {
+            let target = if gate { key_vel } else { 0.0 }
+            let coeff = if gate { exp_coeff_ms(4.0, sr) } else { exp_coeff_ms(45.0, sr) }
+            r.modules[idx].quick_env = flush_denorm(r.modules[idx].quick_env + coeff * (target - r.modules[idx].quick_env))
+            r.modules[idx].quick_env
+        }
+        r.modules[idx].out_vals[0] = sig * gain * level
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_WAVERAM {
+        let (pitch_cv, _, pitch_is_clk) = gather_input(r, m_id, 0u32)
+        let (gate_in, gate_conn, _) = gather_input(r, m_id, 1u32)
+        let (amp_cv, amp_conn, _) = gather_input(r, m_id, 2u32)
+
+        let gate = if gate_conn { gate_in > 0.5 } else { key_gate }
+        r.modules[idx].prev_gate = gate
+
+        let pitch_scale: f32 = if pitch_is_clk { 12.0 } else { 4.0 }
+        let detune = r.modules[idx].params[1]
+        let hz = midi_to_hz(key_note + detune + pitch_cv * pitch_scale)
+        let stepped = r.modules[idx].params[2]
+        let level = clampf(r.modules[idx].params[3], 0.0, 1.5)
+        let sub_oct = r.modules[idx].params[4]
+        let sig = r.modules[idx].wave.step(hz, stepped, sub_oct, sr)
+
+        let gain: f32 = if amp_conn {
+            clampf(amp_cv, 0.0, 1.5)
+        } else {
+            let target = if gate { key_vel } else { 0.0 }
+            let coeff = if gate { exp_coeff_ms(5.0, sr) } else { exp_coeff_ms(60.0, sr) }
+            r.modules[idx].quick_env = flush_denorm(r.modules[idx].quick_env + coeff * (target - r.modules[idx].quick_env))
+            r.modules[idx].quick_env
+        }
+        r.modules[idx].out_vals[0] = sig * gain * level
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_NOISE {
+        let (pitch_cv, _, _) = gather_input(r, m_id, 0u32)
+        let (gate_in, gate_conn, _) = gather_input(r, m_id, 1u32)
+        let (amp_cv, amp_conn, _) = gather_input(r, m_id, 2u32)
+
+        let gate = if gate_conn { gate_in > 0.5 } else { key_gate }
+        if gate && !r.modules[idx].prev_gate {
+            r.modules[idx].noise.trigger()
+        }
+        r.modules[idx].prev_gate = gate
+
+        let metallic = r.modules[idx].params[0] > 0.5
+        let tone = clampf(r.modules[idx].params[1] + pitch_cv * 0.25, 0.0, 1.0)
+        let sweep = r.modules[idx].params[2]
+        let decay_ms = r.modules[idx].params[3]
+        let level = clampf(r.modules[idx].params[4], 0.0, 1.5)
+        let sig = r.modules[idx].noise.step(metallic, tone, sweep, decay_ms, gate, sr)
+        let gain: f32 = if amp_conn { clampf(amp_cv, 0.0, 1.5) } else { 1.0 }
+        r.modules[idx].out_vals[0] = sig * gain * level
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_DMA_PCM {
+        let (pitch_cv, _, pitch_is_clk) = gather_input(r, m_id, 0u32)
+        let (gate_in, gate_conn, _) = gather_input(r, m_id, 1u32)
+        let (tone_cv, _, _) = gather_input(r, m_id, 2u32)
+        let (amp_cv, amp_conn, _) = gather_input(r, m_id, 3u32)
+
+        let gate = if gate_conn { gate_in > 0.5 } else { key_gate }
+        let vmode = clampf(r.modules[idx].params[0], 0.0, 13.0).to_u32()
+        if gate && !r.modules[idx].prev_gate {
+            if vmode >= 6u32 {
+                let s_idx = ((vmode - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+                r.modules[idx].smp.trigger(samples.slots[s_idx])
+            } else {
+                r.modules[idx].dma.trigger()
+            }
+        }
+        r.modules[idx].prev_gate = gate
+
+        let pitch_scale: f32 = if pitch_is_clk { 12.0 } else { 4.0 }
+        let detune = r.modules[idx].params[5]
+        let eff_note = key_note + detune + pitch_cv * pitch_scale
+        let hz = midi_to_hz(eff_note)
+        let tone = clampf(r.modules[idx].params[1] + tone_cv * 0.4, 0.0, 1.0)
+        let decay_ms = r.modules[idx].params[2]
+        let rate_idx = clampf(r.modules[idx].params[3], 0.0, 3.0).to_u32()
+        let level = clampf(r.modules[idx].params[4], 0.0, 1.5)
+        let sig = if vmode >= 6u32 {
+            let s_idx = ((vmode - 6u32) % MAX_USER_SAMPLES.to_u32()).to_u64()
+            r.modules[idx].smp.step(samples.slots[s_idx], eff_note, gate, sr)
+        } else {
+            r.modules[idx].dma.step(vmode, hz, tone, decay_ms, rate_idx, gate, sr)
+        }
+        let gain: f32 = if amp_conn { clampf(amp_cv, 0.0, 1.5) } else { 1.0 }
+        r.modules[idx].out_vals[0] = sig * gain * level
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_FILTER {
+        let (audio_in, _, _) = gather_input(r, m_id, 0u32)
+        let (cut_cv, _, _) = gather_input(r, m_id, 1u32)
+        let mode = clampf(r.modules[idx].params[0], 0.0, 2.0).to_u32()
+        let base_cut = clampf(r.modules[idx].params[1], 40.0, 16000.0)
+        let res = r.modules[idx].params[2]
+        let drive = r.modules[idx].params[3]
+        let env_amt = r.modules[idx].params[4]
+        let mod_cut = clampf(base_cut * std.f32.exp2(cut_cv * env_amt * 4.0), 40.0, sr * 0.42)
+        let y = r.modules[idx].flt.step(audio_in, mode, mod_cut, res, drive, sr)
+        r.modules[idx].out_vals[0] = y
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_CRUSH {
+        let (audio_in, _, _) = gather_input(r, m_id, 0u32)
+        let (crush_cv, _, _) = gather_input(r, m_id, 1u32)
+        let bits = clampf(r.modules[idx].params[0] - crush_cv * 4.0, 3.0, 16.0)
+        let rate = clampf(r.modules[idx].params[1] * std.f32.exp2(-crush_cv * 1.5), 1500.0, sr)
+        let mix = r.modules[idx].params[2]
+        let y = r.modules[idx].crush.step(audio_in, bits, rate, mix, sr)
+        r.modules[idx].out_vals[0] = y
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_DELAY {
+        let (audio_in, _, _) = gather_input(r, m_id, 0u32)
+        let time_ms = clampf(r.modules[idx].params[0], 25.0, 680.0)
+        let fb = clampf(r.modules[idx].params[1], 0.0, 0.86)
+        let tone = clampf(r.modules[idx].params[2], 0.05, 1.0)
+        let mix = clampf(r.modules[idx].params[3], 0.0, 1.0)
+
+        let dl_samps = clampf(time_ms * 0.001 * sr, 16.0, (DELAY_BUF_LEN - 4).to_f32()).to_u64()
+        let dr_samps = clampf(time_ms * 0.001 * 0.75 * sr, 16.0, (DELAY_BUF_LEN - 4).to_f32()).to_u64()
+        let pos = r.modules[idx].delay_pos
+        let mask = DELAY_BUF_LEN - 1
+        let read_l = (pos + DELAY_BUF_LEN - dl_samps) & mask
+        let read_r = (pos + DELAY_BUF_LEN - dr_samps) & mask
+
+        let slot = r.modules[idx].delay_slot & 1u32
+        let tap_l = if slot == 0u32 { r.delay_l0[read_l] } else { r.delay_l1[read_l] }
+        let tap_r = if slot == 0u32 { r.delay_r0[read_r] } else { r.delay_r1[read_r] }
+
+        // Warm GBA echo tone filter in feedback path
+        let lp_c = 0.08 + tone * 0.72
+        r.modules[idx].delay_lp_l = flush_denorm(r.modules[idx].delay_lp_l + lp_c * (tap_l - r.modules[idx].delay_lp_l))
+        r.modules[idx].delay_lp_r = flush_denorm(r.modules[idx].delay_lp_r + lp_c * (tap_r - r.modules[idx].delay_lp_r))
+
+        let write_l = clampf(audio_in + r.modules[idx].delay_lp_r * fb, -1.5, 1.5)
+        let write_r = clampf(audio_in * 0.85 + r.modules[idx].delay_lp_l * fb, -1.5, 1.5)
+        if slot == 0u32 {
+            r.delay_l0[pos] = write_l
+            r.delay_r0[pos] = write_r
+        } else {
+            r.delay_l1[pos] = write_l
+            r.delay_r1[pos] = write_r
+        }
+        r.modules[idx].delay_pos = (pos + 1) & mask
+
+        let out_l = lerpf(audio_in, tap_l, mix)
+        let out_r = lerpf(audio_in, tap_r, mix)
+        r.modules[idx].out_vals[0] = out_l
+        r.modules[idx].out_vals[1] = out_r
+        return (0.0, 0.0)
+    }
+
+    if kind == MOD_MIXER {
+        let (in0, _, _) = gather_input(r, m_id, 0u32)
+        let (in1, _, _) = gather_input(r, m_id, 1u32)
+        let (in2, _, _) = gather_input(r, m_id, 2u32)
+        let (in3, _, _) = gather_input(r, m_id, 3u32)
+
+        let g0 = clampf(r.modules[idx].params[0], 0.0, 1.5)
+        let g1 = clampf(r.modules[idx].params[1], 0.0, 1.5)
+        let g2 = clampf(r.modules[idx].params[2], 0.0, 1.5)
+        let g3 = clampf(r.modules[idx].params[3], 0.0, 1.5)
+        let master = clampf(r.modules[idx].params[4], 0.0, 1.5)
+        let spk_eq = clampf(r.modules[idx].params[5], 0.0, 1.0)
+
+        // Subtle stereo spread across the 4 mixer channels (CH1/2 slight L/R, CH3 center, CH4 wide)
+        let raw_l = (in0 * g0 * 0.92 + in1 * g1 * 0.72 + in2 * g2 * 0.85 + in3 * g3 * 0.96) * master
+        let raw_r = (in0 * g0 * 0.72 + in1 * g1 * 0.92 + in2 * g2 * 0.85 + in3 * g3 * 0.80) * master
+
+        // Optional GBA handheld speaker coloration (high-pass low mud + gentle top rolloff)
+        let out_l = if spk_eq > 0.01 {
+            r.modules[idx].speaker_lp_l = flush_denorm(r.modules[idx].speaker_lp_l + 0.04 * (raw_l - r.modules[idx].speaker_lp_l))
+            lerpf(raw_l, (raw_l - r.modules[idx].speaker_lp_l * 0.65) * 1.15, spk_eq)
+        } else {
+            raw_l
+        }
+        let out_r = if spk_eq > 0.01 {
+            r.modules[idx].speaker_lp_r = flush_denorm(r.modules[idx].speaker_lp_r + 0.04 * (raw_r - r.modules[idx].speaker_lp_r))
+            lerpf(raw_r, (raw_r - r.modules[idx].speaker_lp_r * 0.65) * 1.15, spk_eq)
+        } else {
+            raw_r
+        }
+
+        let fin_l = soft_clip(out_l)
+        let fin_r = soft_clip(out_r)
+        r.modules[idx].out_vals[0] = fin_l
+        r.modules[idx].out_vals[1] = fin_r
+        return (fin_l, fin_r)
+    }
+
+    (0.0, 0.0)
+}
+
+/// Evaluates the entire modular patchbay in signal-flow order for one stereo audio frame.
+pub fn ModularRack.step_frame(
+    mut r: ModularRack,
+    key_note: f32,
+    key_gate: bool,
+    key_vel: f32,
+    bpm: f32,
+    transport_playing: bool,
+    samples: SampleBank,
+    sr: f32,
+) -> (f32, f32) {
+    // Pass 1: Control sources (Clock, LFO, ADSR)
+    for i in 0..MAX_MODULES {
+        if r.modules[i].active {
+            let k = r.modules[i].kind
+            if k == MOD_CLOCK || k == MOD_LFO || k == MOD_ADSR {
+                let _ = eval_module(mut r, i, key_note, key_gate, key_vel, bpm, transport_playing, samples, sr)
+            }
+        }
+    }
+    // Pass 2: GBA Sound Generators (Pulse1, Pulse2, WaveRAM, Noise, DirectDMA/UserSampler)
+    for i in 0..MAX_MODULES {
+        if r.modules[i].active {
+            let k = r.modules[i].kind
+            if k == MOD_PULSE1 || k == MOD_PULSE2 || k == MOD_WAVERAM || k == MOD_NOISE || k == MOD_DMA_PCM {
+                let _ = eval_module(mut r, i, key_note, key_gate, key_vel, bpm, transport_playing, samples, sr)
+            }
+        }
+    }
+    // Pass 3: Signal Processors (Filter, Crush, Delay)
+    for i in 0..MAX_MODULES {
+        if r.modules[i].active {
+            let k = r.modules[i].kind
+            if k == MOD_FILTER || k == MOD_CRUSH || k == MOD_DELAY {
+                let _ = eval_module(mut r, i, key_note, key_gate, key_vel, bpm, transport_playing, samples, sr)
+            }
+        }
+    }
+    // Pass 4: Master Output Mixer(s) & decay per-module live signal meters
+    let mix_l: f32 = 0.0
+    let mix_r: f32 = 0.0
+    for i in 0..MAX_MODULES {
+        if r.modules[i].active {
+            if r.modules[i].kind == MOD_MIXER {
+                let (l, rr) = eval_module(mut r, i, key_note, key_gate, key_vel, bpm, transport_playing, samples, sr)
+                mix_l = mix_l + l
+                mix_r = mix_r + rr
+            }
+            let mag = clampf(std.f32.abs(r.modules[i].out_vals[0]), 0.0, 1.0)
+            let cur = r.modules[i].live_level
+            r.modules[i].live_level = if mag > cur { mag } else { flush_denorm(cur * 0.999) }
+        }
+    }
+    (soft_clip(mix_l), soft_clip(mix_r))
+}

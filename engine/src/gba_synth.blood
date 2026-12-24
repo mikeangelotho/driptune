@@ -1,0 +1,1104 @@
+/// Authentic Game Boy Advance (AGB-01) Dedicated Hardware Noise & Sound Synthesizer.
+/// Models real DMG/GBC PSG registers (Pulse duty/sweep/arp, 32x4-bit Wave RAM, 15-bit/7-bit LFSR noise,
+/// 4-bit stepped envelopes) and GBA Direct Sound 8-bit DMA synthesis (2-Op FM, Ring-Mod, resonant SVF,
+/// LFO modulation, noise burst/crackle, and authentic 10.5k/13.4k/16.4k/21.0k/32.8k Hz DAC profiles).
+namespace suborbitals_synth
+
+pub const GBA_SYNTH_PARAMS: u64 = 38
+pub const GBA_SYNTH_PRESET_COUNT: u32 = 16u32
+
+// Parameter index constants (0..37)
+pub const GS_TONE_MODE: u64 = 0
+pub const GS_DUTY: u64 = 1
+pub const GS_WAVE_PRESET: u64 = 2
+pub const GS_FM_RATIO: u64 = 3
+pub const GS_FM_INDEX: u64 = 4
+pub const GS_TONE_LEVEL: u64 = 5
+pub const GS_SUB_LEVEL: u64 = 6
+pub const GS_TONE_TUNE: u64 = 7
+
+pub const GS_NOISE_MODE: u64 = 8
+pub const GS_NOISE_LEVEL: u64 = 9
+pub const GS_NOISE_CLOCK: u64 = 10
+pub const GS_NOISE_SWEEP: u64 = 11
+pub const GS_NOISE_BURST_HZ: u64 = 12
+pub const GS_NOISE_COLOR: u64 = 13
+
+pub const GS_BASE_NOTE: u64 = 14
+pub const GS_PITCH_ENV_ST: u64 = 15
+pub const GS_PITCH_ENV_MS: u64 = 16
+pub const GS_ARP_MODE: u64 = 17
+pub const GS_ARP_HZ: u64 = 18
+
+pub const GS_AMP_ATK: u64 = 19
+pub const GS_AMP_DEC: u64 = 20
+pub const GS_AMP_SUS: u64 = 21
+pub const GS_AMP_REL: u64 = 22
+pub const GS_STEPPED_4BIT: u64 = 23
+
+pub const GS_FLT_MODE: u64 = 24
+pub const GS_FLT_CUTOFF: u64 = 25
+pub const GS_FLT_RESO: u64 = 26
+pub const GS_FLT_ENV_AMT: u64 = 27
+pub const GS_FLT_ENV_MS: u64 = 28
+
+pub const GS_LFO_SHAPE: u64 = 29
+pub const GS_LFO_RATE: u64 = 30
+pub const GS_LFO_TARGET: u64 = 31
+pub const GS_LFO_DEPTH: u64 = 32
+
+pub const GS_GBA_PROFILE: u64 = 33
+pub const GS_DAC_BITS: u64 = 34
+pub const GS_DAC_RATE: u64 = 35
+pub const GS_SPEAKER_EQ: u64 = 36
+pub const GS_BAKE_MS: u64 = 37
+
+/// Returns authentic (bits, sample_rate_hz) for a GBA hardware profile index (0..5).
+pub fn gba_profile_specs(profile: u32) -> (f32, f32) {
+    match profile {
+        0u32 => (4.0, 32768.0)   // DMG PSG 4-bit registers
+        1u32 => (8.0, 10512.0)   // GBA Direct Sound DMA Lo-Fi (10.5 kHz)
+        2u32 => (8.0, 13379.0)   // GBA Direct Sound DMA Classic (13.4 kHz — Mother 3 / Mario)
+        3u32 => (8.0, 16384.0)   // GBA Direct Sound DMA Standard (16.4 kHz)
+        4u32 => (8.0, 21024.0)   // GBA Direct Sound DMA Crisp (21.0 kHz)
+        _ => (8.0, 32768.0)      // GBA Direct Sound DMA Hi-Fi (32.8 kHz)
+    }
+}
+
+/// Default Init GBA Pulse parameter array (38 floats).
+pub fn gba_synth_default_params() -> [f32; 38] {
+    [
+        // 0..7 Tone Oscillator
+        1.0, 1.0, 1.0, 2.0, 1.8, 0.85, 0.15, 0.0,
+        // 8..13 GBA Noise Engine
+        0.0, 0.0, 0.65, 0.0, 0.0, 0.65,
+        // 14..18 Pitch & Arp Kinematics
+        60.0, 0.0, 180.0, 0.0, 24.0,
+        // 19..23 Amp ADSR
+        3.0, 240.0, 0.58, 180.0, 1.0,
+        // 24..28 Filter & Filter Envelope
+        1.0, 6800.0, 1.5, 0.25, 240.0,
+        // 29..32 LFO Modulator
+        0.0, 5.5, 0.0, 0.0,
+        // 33..37 GBA Hardware DAC & Bake
+        3.0, 8.0, 16384.0, 0.12, 480.0,
+    ]
+}
+
+/// Returns one of 16 curated GBA-authentic noise & synth presets.
+pub fn gba_synth_preset(id: u32) -> [f32; 38] {
+    let p = gba_synth_default_params()
+    match id % GBA_SYNTH_PRESET_COUNT {
+        // 0: Init GBA Pulse (DMG PSG 25% pulse lead)
+        0u32 => {
+            p[GS_GBA_PROFILE] = 0.0
+            p[GS_DAC_BITS] = 4.0
+            p[GS_DAC_RATE] = 32768.0
+            p[GS_FLT_MODE] = 0.0
+            p
+        }
+        // 1: Pure LFSR Noise (CH4 15-Bit White Noise starting point)
+        1u32 => {
+            p[GS_TONE_MODE] = 0.0
+            p[GS_TONE_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 1.0
+            p[GS_NOISE_LEVEL] = 0.95
+            p[GS_NOISE_CLOCK] = 0.68
+            p[GS_NOISE_SWEEP] = -0.18
+            p[GS_AMP_ATK] = 2.0
+            p[GS_AMP_DEC] = 360.0
+            p[GS_AMP_SUS] = 0.45
+            p[GS_AMP_REL] = 180.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 5200.0
+            p[GS_FLT_RESO] = 1.8
+            p[GS_GBA_PROFILE] = 0.0
+            p[GS_DAC_BITS] = 4.0
+            p[GS_DAC_RATE] = 32768.0
+            p[GS_BAKE_MS] = 520.0
+            p
+        }
+        // 2: 7-Bit Robot Buzz (pitched 7-bit LFSR shift register!)
+        2u32 => {
+            p[GS_TONE_MODE] = 0.0
+            p[GS_TONE_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 3.0
+            p[GS_NOISE_LEVEL] = 1.0
+            p[GS_NOISE_CLOCK] = 0.55
+            p[GS_NOISE_COLOR] = 0.82
+            p[GS_BASE_NOTE] = 55.0
+            p[GS_AMP_ATK] = 3.0
+            p[GS_AMP_DEC] = 260.0
+            p[GS_AMP_SUS] = 0.65
+            p[GS_AMP_REL] = 150.0
+            p[GS_FLT_MODE] = 3.0
+            p[GS_FLT_CUTOFF] = 2400.0
+            p[GS_FLT_RESO] = 3.2
+            p[GS_FLT_ENV_AMT] = 0.45
+            p[GS_LFO_SHAPE] = 0.0
+            p[GS_LFO_RATE] = 7.5
+            p[GS_LFO_TARGET] = 0.0
+            p[GS_LFO_DEPTH] = 0.14
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 600.0
+            p
+        }
+        // 3: Orbital Laser (razor DMG 12.5% pulse pitch-drop + metallic snap)
+        3u32 => {
+            p[GS_TONE_MODE] = 1.0
+            p[GS_DUTY] = 0.0
+            p[GS_TONE_LEVEL] = 0.95
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 2.0
+            p[GS_NOISE_LEVEL] = 0.28
+            p[GS_NOISE_CLOCK] = 0.85
+            p[GS_NOISE_SWEEP] = -0.6
+            p[GS_BASE_NOTE] = 86.0
+            p[GS_PITCH_ENV_ST] = -34.0
+            p[GS_PITCH_ENV_MS] = 165.0
+            p[GS_AMP_ATK] = 1.0
+            p[GS_AMP_DEC] = 190.0
+            p[GS_AMP_SUS] = 0.0
+            p[GS_AMP_REL] = 45.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 9600.0
+            p[GS_FLT_RESO] = 2.2
+            p[GS_GBA_PROFILE] = 0.0
+            p[GS_DAC_BITS] = 4.0
+            p[GS_DAC_RATE] = 32768.0
+            p[GS_BAKE_MS] = 240.0
+            p
+        }
+        // 4: 15-Bit Explosion (low-clock rumble LFSR + downward sweep + sub boom)
+        4u32 => {
+            p[GS_TONE_MODE] = 2.0
+            p[GS_WAVE_PRESET] = 3.0
+            p[GS_TONE_LEVEL] = 0.62
+            p[GS_SUB_LEVEL] = 0.55
+            p[GS_NOISE_MODE] = 4.0
+            p[GS_NOISE_LEVEL] = 1.1
+            p[GS_NOISE_CLOCK] = 0.42
+            p[GS_NOISE_SWEEP] = -0.78
+            p[GS_NOISE_COLOR] = 0.35
+            p[GS_BASE_NOTE] = 34.0
+            p[GS_PITCH_ENV_ST] = -18.0
+            p[GS_PITCH_ENV_MS] = 380.0
+            p[GS_AMP_ATK] = 1.5
+            p[GS_AMP_DEC] = 680.0
+            p[GS_AMP_SUS] = 0.0
+            p[GS_AMP_REL] = 220.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 1900.0
+            p[GS_FLT_RESO] = 2.6
+            p[GS_FLT_ENV_AMT] = -0.55
+            p[GS_FLT_ENV_MS] = 560.0
+            p[GS_GBA_PROFILE] = 1.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 10512.0
+            p[GS_BAKE_MS] = 860.0
+            p
+        }
+        // 5: Thruster Ignition (sustained rocket rumble + S&H filter turbulence)
+        5u32 => {
+            p[GS_TONE_MODE] = 2.0
+            p[GS_WAVE_PRESET] = 1.0
+            p[GS_TONE_LEVEL] = 0.45
+            p[GS_SUB_LEVEL] = 0.4
+            p[GS_NOISE_MODE] = 4.0
+            p[GS_NOISE_LEVEL] = 1.05
+            p[GS_NOISE_CLOCK] = 0.36
+            p[GS_NOISE_SWEEP] = 0.32
+            p[GS_NOISE_COLOR] = 0.48
+            p[GS_BASE_NOTE] = 36.0
+            p[GS_PITCH_ENV_ST] = 10.0
+            p[GS_PITCH_ENV_MS] = 750.0
+            p[GS_AMP_ATK] = 65.0
+            p[GS_AMP_DEC] = 800.0
+            p[GS_AMP_SUS] = 0.72
+            p[GS_AMP_REL] = 320.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 1350.0
+            p[GS_FLT_RESO] = 3.4
+            p[GS_FLT_ENV_AMT] = 0.48
+            p[GS_FLT_ENV_MS] = 680.0
+            p[GS_LFO_SHAPE] = 3.0
+            p[GS_LFO_RATE] = 18.0
+            p[GS_LFO_TARGET] = 1.0
+            p[GS_LFO_DEPTH] = 0.35
+            p[GS_GBA_PROFILE] = 2.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 13379.0
+            p[GS_BAKE_MS] = 1100.0
+            p
+        }
+        // 6: 4-Bit Snare Punch (fast FM body drop + snappy 15-bit LFSR burst)
+        6u32 => {
+            p[GS_TONE_MODE] = 3.0
+            p[GS_FM_RATIO] = 1.5
+            p[GS_FM_INDEX] = 1.6
+            p[GS_TONE_LEVEL] = 0.82
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 1.0
+            p[GS_NOISE_LEVEL] = 0.95
+            p[GS_NOISE_CLOCK] = 0.76
+            p[GS_NOISE_SWEEP] = -0.35
+            p[GS_NOISE_COLOR] = 0.78
+            p[GS_BASE_NOTE] = 56.0
+            p[GS_PITCH_ENV_ST] = -20.0
+            p[GS_PITCH_ENV_MS] = 65.0
+            p[GS_AMP_ATK] = 1.0
+            p[GS_AMP_DEC] = 175.0
+            p[GS_AMP_SUS] = 0.0
+            p[GS_AMP_REL] = 40.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 6200.0
+            p[GS_FLT_RESO] = 1.6
+            p[GS_FLT_ENV_AMT] = -0.35
+            p[GS_FLT_ENV_MS] = 160.0
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 240.0
+            p
+        }
+        // 7: Metallic Hi-Hat (7-bit LFSR + Ring-Mod high-pass sizzle)
+        7u32 => {
+            p[GS_TONE_MODE] = 4.0
+            p[GS_DUTY] = 0.0
+            p[GS_FM_RATIO] = 3.5
+            p[GS_FM_INDEX] = 4.2
+            p[GS_TONE_LEVEL] = 0.55
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 2.0
+            p[GS_NOISE_LEVEL] = 0.88
+            p[GS_NOISE_CLOCK] = 0.94
+            p[GS_NOISE_COLOR] = 0.92
+            p[GS_BASE_NOTE] = 84.0
+            p[GS_AMP_ATK] = 1.0
+            p[GS_AMP_DEC] = 85.0
+            p[GS_AMP_SUS] = 0.0
+            p[GS_AMP_REL] = 25.0
+            p[GS_FLT_MODE] = 2.0
+            p[GS_FLT_CUTOFF] = 4600.0
+            p[GS_FLT_RESO] = 2.0
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 150.0
+            p
+        }
+        // 8: Ring-Mod Shield Clang (inharmonic Pulse x Pulse + resonant BP)
+        8u32 => {
+            p[GS_TONE_MODE] = 4.0
+            p[GS_DUTY] = 1.0
+            p[GS_FM_RATIO] = 2.5
+            p[GS_FM_INDEX] = 4.8
+            p[GS_TONE_LEVEL] = 0.95
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 2.0
+            p[GS_NOISE_LEVEL] = 0.42
+            p[GS_NOISE_CLOCK] = 0.72
+            p[GS_BASE_NOTE] = 72.0
+            p[GS_PITCH_ENV_ST] = -12.0
+            p[GS_PITCH_ENV_MS] = 140.0
+            p[GS_AMP_ATK] = 1.0
+            p[GS_AMP_DEC] = 320.0
+            p[GS_AMP_SUS] = 0.05
+            p[GS_AMP_REL] = 120.0
+            p[GS_FLT_MODE] = 3.0
+            p[GS_FLT_CUTOFF] = 2800.0
+            p[GS_FLT_RESO] = 4.5
+            p[GS_FLT_ENV_AMT] = -0.45
+            p[GS_FLT_ENV_MS] = 240.0
+            p[GS_GBA_PROFILE] = 4.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 21024.0
+            p[GS_BAKE_MS] = 420.0
+            p
+        }
+        // 9: Radio Static Crackle (GBA DAC impulse static + BP walkie-talkie)
+        9u32 => {
+            p[GS_TONE_MODE] = 0.0
+            p[GS_TONE_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 5.0
+            p[GS_NOISE_LEVEL] = 1.05
+            p[GS_NOISE_CLOCK] = 0.62
+            p[GS_NOISE_COLOR] = 0.42
+            p[GS_AMP_ATK] = 4.0
+            p[GS_AMP_DEC] = 420.0
+            p[GS_AMP_SUS] = 0.78
+            p[GS_AMP_REL] = 160.0
+            p[GS_FLT_MODE] = 3.0
+            p[GS_FLT_CUTOFF] = 1850.0
+            p[GS_FLT_RESO] = 4.2
+            p[GS_LFO_SHAPE] = 3.0
+            p[GS_LFO_RATE] = 14.0
+            p[GS_LFO_TARGET] = 2.0
+            p[GS_LFO_DEPTH] = 0.52
+            p[GS_GBA_PROFILE] = 1.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 10512.0
+            p[GS_SPEAKER_EQ] = 0.55
+            p[GS_BAKE_MS] = 750.0
+            p
+        }
+        // 10: Golden Sun FM Bell (2-Op GBA DMA FM crystalline chime)
+        10u32 => {
+            p[GS_TONE_MODE] = 3.0
+            p[GS_FM_RATIO] = 3.0
+            p[GS_FM_INDEX] = 3.8
+            p[GS_TONE_LEVEL] = 0.92
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 0.0
+            p[GS_NOISE_LEVEL] = 0.0
+            p[GS_BASE_NOTE] = 74.0
+            p[GS_AMP_ATK] = 1.5
+            p[GS_AMP_DEC] = 640.0
+            p[GS_AMP_SUS] = 0.12
+            p[GS_AMP_REL] = 420.0
+            p[GS_STEPPED_4BIT] = 0.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 8400.0
+            p[GS_FLT_RESO] = 1.1
+            p[GS_GBA_PROFILE] = 4.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 21024.0
+            p[GS_BAKE_MS] = 780.0
+            p
+        }
+        // 11: Metroid Acid Bass (4-Bit Saw Wave RAM + resonant LP envelope)
+        11u32 => {
+            p[GS_TONE_MODE] = 2.0
+            p[GS_WAVE_PRESET] = 1.0
+            p[GS_TONE_LEVEL] = 0.95
+            p[GS_SUB_LEVEL] = 0.45
+            p[GS_NOISE_MODE] = 0.0
+            p[GS_NOISE_LEVEL] = 0.0
+            p[GS_BASE_NOTE] = 38.0
+            p[GS_AMP_ATK] = 2.0
+            p[GS_AMP_DEC] = 310.0
+            p[GS_AMP_SUS] = 0.32
+            p[GS_AMP_REL] = 140.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 420.0
+            p[GS_FLT_RESO] = 6.8
+            p[GS_FLT_ENV_AMT] = 0.85
+            p[GS_FLT_ENV_MS] = 210.0
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 480.0
+            p
+        }
+        // 12: Machine-Gun Burst (22 Hz gated LFSR noise + sub punch)
+        12u32 => {
+            p[GS_TONE_MODE] = 1.0
+            p[GS_DUTY] = 2.0
+            p[GS_TONE_LEVEL] = 0.52
+            p[GS_SUB_LEVEL] = 0.25
+            p[GS_NOISE_MODE] = 1.0
+            p[GS_NOISE_LEVEL] = 1.05
+            p[GS_NOISE_CLOCK] = 0.56
+            p[GS_NOISE_SWEEP] = -0.25
+            p[GS_NOISE_BURST_HZ] = 22.0
+            p[GS_NOISE_COLOR] = 0.72
+            p[GS_BASE_NOTE] = 40.0
+            p[GS_PITCH_ENV_ST] = -10.0
+            p[GS_PITCH_ENV_MS] = 120.0
+            p[GS_AMP_ATK] = 1.0
+            p[GS_AMP_DEC] = 480.0
+            p[GS_AMP_SUS] = 0.75
+            p[GS_AMP_REL] = 80.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 3400.0
+            p[GS_FLT_RESO] = 2.1
+            p[GS_GBA_PROFILE] = 2.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 13379.0
+            p[GS_BAKE_MS] = 640.0
+            p
+        }
+        // 13: Hyperdrive Riser (ascending +36 st sweep + octave arp + rising noise)
+        13u32 => {
+            p[GS_TONE_MODE] = 2.0
+            p[GS_WAVE_PRESET] = 6.0
+            p[GS_TONE_LEVEL] = 0.8
+            p[GS_SUB_LEVEL] = 0.2
+            p[GS_NOISE_MODE] = 1.0
+            p[GS_NOISE_LEVEL] = 0.58
+            p[GS_NOISE_CLOCK] = 0.22
+            p[GS_NOISE_SWEEP] = 0.78
+            p[GS_BASE_NOTE] = 45.0
+            p[GS_PITCH_ENV_ST] = 36.0
+            p[GS_PITCH_ENV_MS] = 1050.0
+            p[GS_ARP_MODE] = 3.0
+            p[GS_ARP_HZ] = 32.0
+            p[GS_AMP_ATK] = 90.0
+            p[GS_AMP_DEC] = 950.0
+            p[GS_AMP_SUS] = 0.85
+            p[GS_AMP_REL] = 240.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 520.0
+            p[GS_FLT_RESO] = 4.8
+            p[GS_FLT_ENV_AMT] = 0.88
+            p[GS_FLT_ENV_MS] = 1050.0
+            p[GS_LFO_SHAPE] = 0.0
+            p[GS_LFO_RATE] = 14.0
+            p[GS_LFO_TARGET] = 0.0
+            p[GS_LFO_DEPTH] = 0.16
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 1200.0
+            p
+        }
+        // 14: Telemetry Chatter (S&H LFO driving pitch + 7-bit metallic data bleeps)
+        14u32 => {
+            p[GS_TONE_MODE] = 1.0
+            p[GS_DUTY] = 0.0
+            p[GS_TONE_LEVEL] = 0.78
+            p[GS_SUB_LEVEL] = 0.0
+            p[GS_NOISE_MODE] = 2.0
+            p[GS_NOISE_LEVEL] = 0.42
+            p[GS_NOISE_CLOCK] = 0.64
+            p[GS_NOISE_BURST_HZ] = 16.0
+            p[GS_BASE_NOTE] = 74.0
+            p[GS_ARP_MODE] = 5.0
+            p[GS_ARP_HZ] = 28.0
+            p[GS_AMP_ATK] = 2.0
+            p[GS_AMP_DEC] = 420.0
+            p[GS_AMP_SUS] = 0.72
+            p[GS_AMP_REL] = 110.0
+            p[GS_FLT_MODE] = 3.0
+            p[GS_FLT_CUTOFF] = 3100.0
+            p[GS_FLT_RESO] = 3.0
+            p[GS_LFO_SHAPE] = 3.0
+            p[GS_LFO_RATE] = 18.0
+            p[GS_LFO_TARGET] = 0.0
+            p[GS_LFO_DEPTH] = 0.65
+            p[GS_GBA_PROFILE] = 3.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 16384.0
+            p[GS_BAKE_MS] = 680.0
+            p
+        }
+        // 15: GBA Boss Roar (gritty sync Wave RAM + low 7-bit buzz @ 10.5 kHz)
+        _ => {
+            p[GS_TONE_MODE] = 2.0
+            p[GS_WAVE_PRESET] = 5.0
+            p[GS_TONE_LEVEL] = 0.9
+            p[GS_SUB_LEVEL] = 0.6
+            p[GS_NOISE_MODE] = 2.0
+            p[GS_NOISE_LEVEL] = 0.78
+            p[GS_NOISE_CLOCK] = 0.24
+            p[GS_NOISE_SWEEP] = -0.45
+            p[GS_NOISE_COLOR] = 0.35
+            p[GS_BASE_NOTE] = 36.0
+            p[GS_PITCH_ENV_ST] = -14.0
+            p[GS_PITCH_ENV_MS] = 640.0
+            p[GS_AMP_ATK] = 18.0
+            p[GS_AMP_DEC] = 780.0
+            p[GS_AMP_SUS] = 0.45
+            p[GS_AMP_REL] = 280.0
+            p[GS_FLT_MODE] = 1.0
+            p[GS_FLT_CUTOFF] = 1450.0
+            p[GS_FLT_RESO] = 4.6
+            p[GS_FLT_ENV_AMT] = -0.5
+            p[GS_FLT_ENV_MS] = 680.0
+            p[GS_LFO_SHAPE] = 1.0
+            p[GS_LFO_RATE] = 24.0
+            p[GS_LFO_TARGET] = 2.0
+            p[GS_LFO_DEPTH] = 0.35
+            p[GS_GBA_PROFILE] = 1.0
+            p[GS_DAC_BITS] = 8.0
+            p[GS_DAC_RATE] = 10512.0
+            p[GS_BAKE_MS] = 920.0
+            p
+        }
+    }
+}
+
+/// Mutates current GBA Synth parameters gently around their values for rapid sound discovery.
+pub fn mutate_gba_synth_params(src: [f32; 38], seed: u32) -> [f32; 38] {
+    let rng = if seed == 0u32 { 0xA6B00001u32 } else { seed }
+    let p = src
+    p[GS_FM_RATIO] = clampf(std.f32.round((p[GS_FM_RATIO] + rand_range(mut rng, -1.0, 1.0)) * 2.0) * 0.5, 0.5, 8.0)
+    p[GS_FM_INDEX] = clampf(p[GS_FM_INDEX] + rand_range(mut rng, -1.0, 1.0), 0.0, 6.0)
+    p[GS_NOISE_LEVEL] = clampf(p[GS_NOISE_LEVEL] + rand_range(mut rng, -0.18, 0.18), 0.0, 1.2)
+    p[GS_NOISE_CLOCK] = clampf(p[GS_NOISE_CLOCK] + rand_range(mut rng, -0.18, 0.18), 0.02, 1.0)
+    p[GS_NOISE_SWEEP] = clampf(p[GS_NOISE_SWEEP] + rand_range(mut rng, -0.25, 0.25), -1.0, 1.0)
+    p[GS_NOISE_COLOR] = clampf(p[GS_NOISE_COLOR] + rand_range(mut rng, -0.18, 0.18), 0.0, 1.0)
+    p[GS_BASE_NOTE] = clampf(std.f32.round(p[GS_BASE_NOTE] + rand_range(mut rng, -6.0, 6.0)), 28.0, 96.0)
+    p[GS_PITCH_ENV_ST] = clampf(std.f32.round(p[GS_PITCH_ENV_ST] + rand_range(mut rng, -10.0, 10.0)), -48.0, 48.0)
+    p[GS_PITCH_ENV_MS] = clampf(p[GS_PITCH_ENV_MS] * rand_range(mut rng, 0.72, 1.38), 15.0, 1800.0)
+    p[GS_AMP_DEC] = clampf(p[GS_AMP_DEC] * rand_range(mut rng, 0.75, 1.35), 25.0, 2200.0)
+    p[GS_FLT_CUTOFF] = clampf(p[GS_FLT_CUTOFF] * rand_range(mut rng, 0.68, 1.45), 90.0, 13000.0)
+    p[GS_FLT_RESO] = clampf(p[GS_FLT_RESO] + rand_range(mut rng, -1.2, 1.2), 0.5, 9.0)
+    p[GS_FLT_ENV_AMT] = clampf(p[GS_FLT_ENV_AMT] + rand_range(mut rng, -0.25, 0.25), -1.0, 1.0)
+    p[GS_LFO_RATE] = clampf(p[GS_LFO_RATE] * rand_range(mut rng, 0.72, 1.38), 0.2, 36.0)
+    p[GS_LFO_DEPTH] = clampf(p[GS_LFO_DEPTH] + rand_range(mut rng, -0.14, 0.16), 0.0, 0.95)
+    p
+}
+
+/// Generates a brand-new GBA-authentic noise or chiptune synth sound from scratch.
+pub fn randomize_gba_synth_params(seed: u32) -> [f32; 38] {
+    let rng = if seed == 0u32 { 0xA6B0BEEFu32 } else { seed }
+    let p = gba_synth_default_params()
+    let tm = xorshift32(mut rng) % 5u32
+    let nm = if tm == 0u32 {
+        (xorshift32(mut rng) % 5u32) + 1u32
+    } else if rand_unit(mut rng) > 0.28 {
+        (xorshift32(mut rng) % 5u32) + 1u32
+    } else {
+        0u32
+    }
+    p[GS_TONE_MODE] = tm.to_f32()
+    p[GS_DUTY] = (xorshift32(mut rng) & 3u32).to_f32()
+    p[GS_WAVE_PRESET] = (xorshift32(mut rng) & 7u32).to_f32()
+    p[GS_FM_RATIO] = (1.0 + (xorshift32(mut rng) % 12u32).to_f32() * 0.5)
+    p[GS_FM_INDEX] = rand_range(mut rng, 0.6, 5.2)
+    p[GS_TONE_LEVEL] = if tm == 0u32 { 0.0 } else { rand_range(mut rng, 0.55, 1.0) }
+    p[GS_SUB_LEVEL] = if rand_unit(mut rng) > 0.55 { rand_range(mut rng, 0.15, 0.6) } else { 0.0 }
+    p[GS_TONE_TUNE] = 0.0
+
+    p[GS_NOISE_MODE] = nm.to_f32()
+    p[GS_NOISE_LEVEL] = if nm == 0u32 { 0.0 } else if tm == 0u32 { rand_range(mut rng, 0.85, 1.1) } else { rand_range(mut rng, 0.25, 0.95) }
+    p[GS_NOISE_CLOCK] = rand_range(mut rng, 0.08, 0.96)
+    p[GS_NOISE_SWEEP] = rand_range(mut rng, -0.85, 0.75)
+    p[GS_NOISE_BURST_HZ] = if rand_unit(mut rng) > 0.72 { rand_range(mut rng, 6.0, 32.0) } else { 0.0 }
+    p[GS_NOISE_COLOR] = rand_range(mut rng, 0.2, 0.95)
+
+    p[GS_BASE_NOTE] = std.f32.round(rand_range(mut rng, 34.0, 86.0))
+    p[GS_PITCH_ENV_ST] = if rand_unit(mut rng) > 0.3 { std.f32.round(rand_range(mut rng, -36.0, 32.0)) } else { 0.0 }
+    p[GS_PITCH_ENV_MS] = rand_range(mut rng, 45.0, 680.0)
+    p[GS_ARP_MODE] = if rand_unit(mut rng) > 0.65 { ((xorshift32(mut rng) % 6u32) + 1u32).to_f32() } else { 0.0 }
+    p[GS_ARP_HZ] = rand_range(mut rng, 12.0, 48.0)
+
+    let dec = rand_range(mut rng, 90.0, 780.0)
+    p[GS_AMP_ATK] = if rand_unit(mut rng) > 0.75 { rand_range(mut rng, 12.0, 120.0) } else { rand_range(mut rng, 1.0, 8.0) }
+    p[GS_AMP_DEC] = dec
+    p[GS_AMP_SUS] = if rand_unit(mut rng) > 0.5 { rand_range(mut rng, 0.15, 0.75) } else { 0.0 }
+    p[GS_AMP_REL] = rand_range(mut rng, 45.0, 360.0)
+    p[GS_STEPPED_4BIT] = if rand_unit(mut rng) > 0.25 { 1.0 } else { 0.0 }
+
+    p[GS_FLT_MODE] = ((xorshift32(mut rng) % 3u32) + 1u32).to_f32()
+    p[GS_FLT_CUTOFF] = rand_range(mut rng, 380.0, 9200.0)
+    p[GS_FLT_RESO] = rand_range(mut rng, 0.9, 6.2)
+    p[GS_FLT_ENV_AMT] = rand_range(mut rng, -0.75, 0.8)
+    p[GS_FLT_ENV_MS] = rand_range(mut rng, 60.0, 720.0)
+
+    p[GS_LFO_SHAPE] = (xorshift32(mut rng) & 3u32).to_f32()
+    p[GS_LFO_RATE] = rand_range(mut rng, 2.0, 26.0)
+    p[GS_LFO_TARGET] = (xorshift32(mut rng) % 5u32).to_f32()
+    p[GS_LFO_DEPTH] = if rand_unit(mut rng) > 0.45 { rand_range(mut rng, 0.12, 0.65) } else { 0.0 }
+
+    let prof = xorshift32(mut rng) % 5u32
+    let (bits, rate) = gba_profile_specs(prof)
+    p[GS_GBA_PROFILE] = prof.to_f32()
+    p[GS_DAC_BITS] = bits
+    p[GS_DAC_RATE] = rate
+    p[GS_SPEAKER_EQ] = rand_range(mut rng, 0.0, 0.35)
+    p[GS_BAKE_MS] = clampf(dec * 1.3 + 90.0, 140.0, 1400.0)
+    p
+}
+
+pub struct GbaNoiseSynth {
+    params: [f32; 38]
+    // Playback & envelope state
+    active: bool
+    gate_held: bool
+    hold_drone: bool
+    oneshot_samples: u64
+    note_midi: f32
+    vel_gain: f32
+    elapsed_s: f32
+    // Tone oscillators
+    pulse: PulseOsc
+    wave: WaveRamOsc
+    fm_phase: f32
+    fm_mod_phase: f32
+    ring_phase: f32
+    sub_phase: f32
+    arp_phase: f32
+    arp_step: u32
+    // Dedicated GBA LFSR + Crackle Noise state
+    lfsr: u16
+    nz_acc: f32
+    nz_out: f32
+    nz_lp: f32
+    burst_phase: f32
+    crackle_rng: u32
+    // Envelopes, LFO, Filter, GBA DAC & Speaker EQ
+    adsr: AdsrEnv
+    lfo: LfoOsc
+    flt: SvFilter
+    crush: GbaCrushFx
+    spk_lp: f32
+    spk_hp: f32
+    live_level: f32
+}
+
+pub fn GbaNoiseSynth.new() -> GbaNoiseSynth {
+    let p0 = gba_synth_preset(0u32)
+    GbaNoiseSynth {
+        params: p0
+        active: false
+        gate_held: false
+        hold_drone: false
+        oneshot_samples: 0
+        note_midi: p0[GS_BASE_NOTE]
+        vel_gain: 0.92
+        elapsed_s: 0.0
+        pulse: PulseOsc.new()
+        wave: WaveRamOsc.new(p0[GS_WAVE_PRESET].to_u32())
+        fm_phase: 0.0
+        fm_mod_phase: 0.0
+        ring_phase: 0.0
+        sub_phase: 0.0
+        arp_phase: 0.0
+        arp_step: 0u32
+        lfsr: 0x7FFFu16
+        nz_acc: 0.0
+        nz_out: 1.0
+        nz_lp: 0.0
+        burst_phase: 0.0
+        crackle_rng: 0xA6B01234u32
+        adsr: AdsrEnv.new()
+        lfo: LfoOsc.new(0x50B07777u32)
+        flt: SvFilter.new()
+        crush: GbaCrushFx.new()
+        spk_lp: 0.0
+        spk_hp: 0.0
+        live_level: 0.0
+    }
+}
+
+pub fn GbaNoiseSynth.dup_clean(s: GbaNoiseSynth) -> GbaNoiseSynth {
+    GbaNoiseSynth {
+        params: s.params
+        active: false
+        gate_held: false
+        hold_drone: false
+        oneshot_samples: 0
+        note_midi: s.params[GS_BASE_NOTE]
+        vel_gain: 0.95
+        elapsed_s: 0.0
+        pulse: PulseOsc.new()
+        wave: s.wave
+        fm_phase: 0.0
+        fm_mod_phase: 0.0
+        ring_phase: 0.0
+        sub_phase: 0.0
+        arp_phase: 0.0
+        arp_step: 0u32
+        lfsr: 0x7FFFu16
+        nz_acc: 0.0
+        nz_out: 1.0
+        nz_lp: 0.0
+        burst_phase: 0.0
+        crackle_rng: 0xA6B01234u32
+        adsr: AdsrEnv.new()
+        lfo: LfoOsc.new(0x50B07777u32)
+        flt: SvFilter.new()
+        crush: GbaCrushFx.new()
+        spk_lp: 0.0
+        spk_hp: 0.0
+        live_level: 0.0
+    }
+}
+
+pub fn GbaNoiseSynth.reset_voice(mut s: GbaNoiseSynth) {
+    s.elapsed_s = 0.0
+    s.pulse.trigger()
+    s.fm_phase = 0.0
+    s.fm_mod_phase = 0.0
+    s.ring_phase = 0.0
+    s.sub_phase = 0.0
+    s.arp_phase = 0.0
+    s.arp_step = 0u32
+    s.lfsr = 0x7FFFu16
+    s.nz_acc = 0.0
+    s.burst_phase = 0.0
+    s.adsr.retrigger()
+    s.flt.reset()
+}
+
+pub fn GbaNoiseSynth.silence(mut s: GbaNoiseSynth) {
+    s.active = false
+    s.gate_held = false
+    s.hold_drone = false
+    s.oneshot_samples = 0
+    s.adsr.stage = 0u32
+    s.adsr.level = 0.0
+    s.live_level = 0.0
+    s.flt.reset()
+}
+
+pub fn GbaNoiseSynth.set_param(mut s: GbaNoiseSynth, param_id: u32, value: f32) {
+    let pid = param_id.to_u64()
+    if pid >= GBA_SYNTH_PARAMS || !std.f32.is_finite(value) { return }
+    let v = match pid {
+        0 => clampf(value, 0.0, 4.0)
+        1 => clampf(value, 0.0, 3.0)
+        2 => {
+            let wp = clampf(value, 0.0, 7.0)
+            s.wave.load_preset(wp.to_u32())
+            wp
+        }
+        3 => clampf(value, 0.5, 8.0)
+        4 => clampf(value, 0.0, 6.0)
+        5 => clampf(value, 0.0, 1.2)
+        6 => clampf(value, 0.0, 1.0)
+        7 => clampf(value, -24.0, 24.0)
+        8 => clampf(value, 0.0, 5.0)
+        9 => clampf(value, 0.0, 1.2)
+        10 => clampf(value, 0.02, 1.0)
+        11 => clampf(value, -1.0, 1.0)
+        12 => clampf(value, 0.0, 48.0)
+        13 => clampf(value, 0.0, 1.0)
+        14 => clampf(value, 24.0, 108.0)
+        15 => clampf(value, -48.0, 48.0)
+        16 => clampf(value, 10.0, 2000.0)
+        17 => clampf(value, 0.0, 6.0)
+        18 => clampf(value, 6.0, 60.0)
+        19 => clampf(value, 1.0, 1200.0)
+        20 => clampf(value, 15.0, 2500.0)
+        21 => clampf(value, 0.0, 1.0)
+        22 => clampf(value, 15.0, 2500.0)
+        23 => if value > 0.5 { 1.0 } else { 0.0 }
+        24 => clampf(value, 0.0, 3.0)
+        25 => clampf(value, 60.0, 14000.0)
+        26 => clampf(value, 0.5, 9.5)
+        27 => clampf(value, -1.0, 1.0)
+        28 => clampf(value, 15.0, 2000.0)
+        29 => clampf(value, 0.0, 3.0)
+        30 => clampf(value, 0.1, 40.0)
+        31 => clampf(value, 0.0, 4.0)
+        32 => clampf(value, 0.0, 1.0)
+        33 => {
+            let prof = clampf(value, 0.0, 6.0)
+            let pi = prof.to_u32()
+            if pi < 6u32 {
+                let (b, r) = gba_profile_specs(pi)
+                s.params[GS_DAC_BITS] = b
+                s.params[GS_DAC_RATE] = r
+            }
+            prof
+        }
+        34 => clampf(value, 3.0, 16.0)
+        35 => clampf(value, 4000.0, 44100.0)
+        36 => clampf(value, 0.0, 1.0)
+        _ => clampf(value, 80.0, 2400.0)
+    }
+    s.params[pid] = v
+}
+
+pub fn GbaNoiseSynth.load_preset(mut s: GbaNoiseSynth, preset_id: u32) {
+    s.params = gba_synth_preset(preset_id)
+    s.wave.load_preset(s.params[GS_WAVE_PRESET].to_u32())
+}
+
+pub fn GbaNoiseSynth.note_on(mut s: GbaNoiseSynth, note: f32, velocity: f32) {
+    s.note_midi = clampf(note, 24.0, 108.0)
+    s.vel_gain = clampf(velocity, 0.05, 1.25)
+    s.gate_held = true
+    s.oneshot_samples = 0
+    s.active = true
+    s.reset_voice()
+}
+
+pub fn GbaNoiseSynth.note_off(mut s: GbaNoiseSynth) {
+    s.gate_held = false
+}
+
+pub fn GbaNoiseSynth.set_hold(mut s: GbaNoiseSynth, on: u32) {
+    let enable = on != 0u32
+    s.hold_drone = enable
+    if enable {
+        s.note_midi = s.params[GS_BASE_NOTE]
+        s.vel_gain = 0.92
+        s.active = true
+        s.reset_voice()
+    }
+}
+
+pub fn GbaNoiseSynth.trigger_oneshot(mut s: GbaNoiseSynth, note: f32, sr: f32) {
+    let n = if note < 1.0 { s.params[GS_BASE_NOTE] } else { clampf(note, 24.0, 108.0) }
+    let dur_ms = clampf(s.params[GS_BAKE_MS], 80.0, 2400.0)
+    let hold_ms = clampf(dur_ms - clampf(s.params[GS_AMP_REL] * 0.35, 15.0, dur_ms * 0.45), 35.0, dur_ms)
+    s.note_midi = n
+    s.vel_gain = 0.95
+    s.oneshot_samples = (hold_ms * 0.001 * clampf(sr, 8000.0, 96000.0)).to_u64()
+    if s.oneshot_samples < 128 { s.oneshot_samples = 128 }
+    s.active = true
+    s.reset_voice()
+}
+
+pub fn GbaNoiseSynth.step_frame(mut s: GbaNoiseSynth, sr: f32) -> (f32, f32) {
+    if !s.active && !s.hold_drone && !s.gate_held {
+        s.live_level = flush_denorm(s.live_level * 0.995)
+        return (0.0, 0.0)
+    }
+
+    let gate = s.gate_held || s.hold_drone || s.oneshot_samples > 0
+    if s.oneshot_samples > 0 {
+        s.oneshot_samples -= 1
+    }
+
+    let dt_s = 1.0 / sr
+    s.elapsed_s = s.elapsed_s + dt_s
+
+    // 1. LFO Modulator
+    let lfo_depth = s.params[GS_LFO_DEPTH]
+    let lfo_val = if lfo_depth > 0.001 {
+        s.lfo.step(s.params[GS_LFO_SHAPE].to_u32(), s.params[GS_LFO_RATE], lfo_depth, 1.0, sr)
+    } else {
+        0.0
+    }
+    let lfo_tgt = s.params[GS_LFO_TARGET].to_u32()
+    let lfo_pitch = if lfo_tgt == 0u32 { lfo_val * 12.0 } else { 0.0 }
+    let lfo_flt   = if lfo_tgt == 1u32 { lfo_val * 2.4 } else { 0.0 }
+    let lfo_nz    = if lfo_tgt == 2u32 { lfo_val * 0.55 } else { 0.0 }
+    let lfo_mod   = if lfo_tgt == 3u32 { lfo_val } else { 0.0 }
+    let lfo_amp   = if lfo_tgt == 4u32 { 1.0 - clampf((lfo_val + 1.0) * 0.45, 0.0, 0.9) } else { 1.0 }
+
+    // 2. Pitch Envelope + 60Hz GBA Tracker Arpeggio
+    let p_ms = clampf(s.params[GS_PITCH_ENV_MS], 10.0, 2000.0) * 0.001
+    let p_t = clampf(s.elapsed_s / p_ms, 0.0, 1.0)
+    // Exponential feel for snappy lasers & drums while hitting full target cleanly
+    let p_curve = 1.0 - std.f32.exp(-p_t * 3.5) * (1.0 - p_t)
+    let p_env_off = s.params[GS_PITCH_ENV_ST] * p_curve
+
+    let arp_mode = s.params[GS_ARP_MODE].to_u32()
+    let arp_off: f32 = 0.0
+    if arp_mode > 0u32 {
+        s.arp_phase = s.arp_phase + clampf(s.params[GS_ARP_HZ], 6.0, 60.0) * dt_s
+        while s.arp_phase >= 1.0 {
+            s.arp_phase = s.arp_phase - 1.0
+            s.arp_step = (s.arp_step + 1u32) % 3u32
+        }
+        arp_off = arp_semitone(arp_mode, s.arp_step)
+    }
+
+    let eff_note = clampf(s.note_midi + s.params[GS_TONE_TUNE] + p_env_off + arp_off + lfo_pitch, 12.0, 120.0)
+    let hz = midi_to_hz(eff_note)
+
+    // 3. Amp ADSR Envelope (GBA 4-Bit Stepped or Smooth)
+    let env = s.adsr.step(
+        gate,
+        s.params[GS_AMP_ATK],
+        s.params[GS_AMP_DEC],
+        s.params[GS_AMP_SUS],
+        s.params[GS_AMP_REL],
+        s.params[GS_STEPPED_4BIT],
+        sr,
+    )
+
+    // 4. Layer A — Tone Oscillator (Off / Pulse / 4-Bit Wave RAM / 2-Op FM / Ring-Mod Pulse)
+    let tone_mode = s.params[GS_TONE_MODE].to_u32()
+    let tone_lvl = s.params[GS_TONE_LEVEL]
+    let tone_sig: f32 = 0.0
+    if tone_mode > 0u32 && tone_lvl > 0.001 {
+        let base_sig: f32 = if tone_mode == 1u32 {
+            // DMG Pulse with optional PWM LFO
+            s.pulse.step(hz, s.params[GS_DUTY].to_u32(), lfo_mod * 0.75, 0.0, 0.0, 0u32, 0.0, 0.45, sr)
+        } else if tone_mode == 2u32 {
+            // Authentic 32-step x 4-bit drawable GBA Wave RAM
+            s.wave.step(hz, 0.85, 0.0, sr)
+        } else if tone_mode == 3u32 {
+            // GBA Direct Sound 2-Op FM (mod index decays dynamically with envelope!)
+            let ratio = clampf(s.params[GS_FM_RATIO], 0.5, 8.0)
+            let idx = clampf(s.params[GS_FM_INDEX] * (1.0 + lfo_mod * 0.5), 0.0, 8.0) * (0.25 + 0.75 * env)
+            s.fm_phase = wrap01(s.fm_phase + hz * dt_s)
+            s.fm_mod_phase = wrap01(s.fm_mod_phase + hz * ratio * dt_s)
+            let mod_s = std.f32.sin(s.fm_mod_phase * TAU_F32) * idx
+            std.f32.sin(s.fm_phase * TAU_F32 + mod_s) * 0.85
+        } else {
+            // Ring-Mod Pulse x Pulse (metallic sci-fi GBA shields, robots, bells!)
+            let ratio = clampf(s.params[GS_FM_RATIO], 0.5, 8.0)
+            let depth = clampf(s.params[GS_FM_INDEX] * (1.0 / 6.0) + lfo_mod * 0.25, 0.0, 1.0)
+            let w = duty_width(s.params[GS_DUTY].to_u32())
+            s.fm_phase = wrap01(s.fm_phase + hz * dt_s)
+            s.ring_phase = wrap01(s.ring_phase + hz * ratio * dt_s)
+            let p1 = if s.fm_phase < w { 1.0 } else { -1.0 }
+            let p2 = if s.ring_phase < 0.5 { 1.0 } else { -1.0 }
+            lerpf(p1, p1 * p2, depth) * 0.72
+        }
+
+        let sub_lvl = s.params[GS_SUB_LEVEL]
+        if sub_lvl > 0.001 {
+            s.sub_phase = wrap01(s.sub_phase + (hz * 0.5) * dt_s)
+            let sub = if s.sub_phase < 0.5 { 0.75 } else { -0.75 }
+            tone_sig = (base_sig + sub * sub_lvl * 0.65) * tone_lvl
+        } else {
+            tone_sig = base_sig * tone_lvl
+        }
+    }
+
+    // 5. Layer B — Authentic GBA Noise Engine (15-Bit LFSR / 7-Bit Metal / 7-Bit Tuned / Rumble / Crackle)
+    let nz_mode = s.params[GS_NOISE_MODE].to_u32()
+    let nz_lvl = s.params[GS_NOISE_LEVEL]
+    let nz_sig: f32 = 0.0
+    if nz_mode > 0u32 && nz_lvl > 0.001 {
+        let sweep_t = clampf(s.elapsed_s * 1.8, 0.0, 1.0)
+        let clk_norm = clampf(s.params[GS_NOISE_CLOCK] + s.params[GS_NOISE_SWEEP] * sweep_t * 0.72 + lfo_nz, 0.01, 1.0)
+
+        let raw_nz: f32 = if nz_mode == 5u32 {
+            // 5: GBA DAC Impulse Crackle / Radio Interference Static
+            let rate_hz = 140.0 * std.f32.exp2(clk_norm * 7.2)
+            s.nz_acc = s.nz_acc + rate_hz * dt_s
+            if s.nz_acc >= 1.0 {
+                s.nz_acc = s.nz_acc - std.f32.floor(s.nz_acc)
+                let r = rand_unit(mut s.crackle_rng)
+                let thresh = 0.08 + s.params[GS_NOISE_COLOR] * 0.68
+                if r < thresh {
+                    let sign = if (xorshift32(mut s.crackle_rng) & 1u32) == 0u32 { 1.0 } else { -1.0 }
+                    s.nz_out = sign * (0.45 + rand_unit(mut s.crackle_rng) * 0.55)
+                } else {
+                    s.nz_out = s.nz_out * 0.35
+                }
+            }
+            s.nz_out
+        } else {
+            let metallic = nz_mode == 2u32 || nz_mode == 3u32
+            let clk_hz = if nz_mode == 3u32 {
+                // 3: 7-Bit Tuned Pitch-Tracked LFSR (127-step shift register repeats every 127 clocks!)
+                // Clock at 127 * hz / 4 so fundamental tracks musical pitch cleanly!
+                clampf(hz * 31.75 * std.f32.exp2((clk_norm - 0.5) * 2.0), 120.0, sr * 0.95)
+            } else if nz_mode == 4u32 {
+                // 4: 15-Bit Low-Clock Explosion / Thruster Rumble
+                48.0 * std.f32.exp2(clk_norm * 6.2)
+            } else {
+                // 1: 15-Bit White or 2: 7-Bit Metallic GBA NR43 shift clock
+                110.0 * std.f32.exp2(clk_norm * 8.0)
+            }
+            s.nz_acc = s.nz_acc + clk_hz * dt_s
+            let steps: u32 = 0u32
+            while s.nz_acc >= 1.0 && steps < 24u32 {
+                s.nz_acc = s.nz_acc - 1.0
+                s.nz_out = lfsr_clock_gba(mut s.lfsr, metallic)
+                steps += 1u32
+            }
+            if s.nz_acc >= 1.0 { s.nz_acc = s.nz_acc - std.f32.floor(s.nz_acc) }
+            s.nz_out
+        }
+
+        // Noise color tone tilt (dark rumble -> crisp raw shift register)
+        let color_c = clampf(0.06 + s.params[GS_NOISE_COLOR] * 0.94, 0.06, 1.0)
+        s.nz_lp = flush_denorm(s.nz_lp + (raw_nz - s.nz_lp) * color_c)
+        let colored = lerpf(s.nz_lp, raw_nz, s.params[GS_NOISE_COLOR])
+
+        // Optional rhythmic burst stutter gate (0 = continuous, >0 = Hz burst pulses!)
+        let burst_hz = s.params[GS_NOISE_BURST_HZ]
+        let burst_mul: f32 = 1.0
+        if burst_hz > 0.25 {
+            s.burst_phase = wrap01(s.burst_phase + burst_hz * dt_s)
+            burst_mul = if s.burst_phase < 0.42 { 1.0 - s.burst_phase * 1.1 } else { 0.0 }
+        }
+
+        nz_sig = colored * nz_lvl * burst_mul * 0.72
+    }
+
+    // 6. Sum Layers + Amp ADSR + Optional Tremolo
+    let summed = (tone_sig + nz_sig) * env * lfo_amp * s.vel_gain
+
+    // 7. Resonant Multimode Filter + Exponential Filter Envelope
+    let flt_mode = s.params[GS_FLT_MODE].to_u32()
+    let filtered = if flt_mode > 0u32 {
+        let f_ms = clampf(s.params[GS_FLT_ENV_MS], 15.0, 2000.0) * 0.001
+        let f_env = std.f32.exp(-s.elapsed_s / f_ms)
+        let oct_mod = s.params[GS_FLT_ENV_AMT] * f_env * 4.5 + lfo_flt
+        let cut = clampf(s.params[GS_FLT_CUTOFF] * std.f32.exp2(oct_mod), 55.0, sr * 0.42)
+        s.flt.step(summed, flt_mode - 1u32, cut, s.params[GS_FLT_RESO], 0.16, sr)
+    } else {
+        summed
+    }
+
+    // 8. Authentic GBA Hardware DAC Quantizer (Bit Depth + Timer Sample Rate)
+    let bits = clampf(s.params[GS_DAC_BITS], 3.0, 16.0)
+    let rate = clampf(s.params[GS_DAC_RATE], 4000.0, sr)
+    let crushed = s.crush.step(filtered, bits, rate, 1.0, sr)
+
+    // 9. Optional GBA Handheld Piezo/Tiny Speaker EQ (mid-band focus 300 Hz .. 5.5 kHz)
+    let spk_mix = clampf(s.params[GS_SPEAKER_EQ], 0.0, 1.0)
+    let voiced = if spk_mix > 0.01 {
+        let hp_c = exp_coeff_ms(0.65, sr)
+        let lp_c = exp_coeff_ms(0.08, sr)
+        s.spk_hp = flush_denorm(s.spk_hp + (crushed - s.spk_hp) * hp_c)
+        let high = crushed - s.spk_hp
+        s.spk_lp = flush_denorm(s.spk_lp + (high - s.spk_lp) * lp_c)
+        lerpf(crushed, s.spk_lp * 1.45, spk_mix)
+    } else {
+        crushed
+    }
+
+    let out = soft_clip(voiced * 1.15)
+    let mag = std.f32.abs(out)
+    s.live_level = if mag > s.live_level { mag } else { flush_denorm(s.live_level * 0.9985) }
+
+    if !gate && s.adsr.stage == 0u32 && s.live_level < 0.0008 {
+        s.active = false
+    }
+    (out, out)
+}
+
+/// Renders an isolated one-shot of the GBA Synth directly into a playable 8-bit GBA Sample Slot!
+pub fn bounce_gba_synth_to_sample(src: GbaNoiseSynth, mut slot: SampleSlot) {
+    let sr: f32 = 22050.0
+    let synth = src.dup_clean()
+    let note = clampf(synth.params[GS_BASE_NOTE], 24.0, 108.0)
+    synth.trigger_oneshot(note, sr)
+
+    let dur_ms = clampf(synth.params[GS_BAKE_MS], 80.0, 2400.0) + 65.0
+    let raw_len = (dur_ms * 0.001 * sr).to_u64()
+    let len = if raw_len < 512 { 512 } else if raw_len > MAX_SAMPLE_LEN { MAX_SAMPLE_LEN } else { raw_len }
+    let buf: Vec<f32> = Vec.filled(len, 0.0)
+    let tail: u64 = 120
+    for i in 0..len {
+        let (l, r) = synth.step_frame(sr)
+        let fade: f32 = if i + tail >= len { (len - i).to_f32() / tail.to_f32() } else { 1.0 }
+        buf[i] = (l + r) * 0.5 * fade
+    }
+    slot.pcm = buf
+    slot.sample_rate = sr
+    slot.active = true
+    slot.trim_start = 0.0
+    slot.trim_end = 1.0
+    slot.loop_enabled = false
+    slot.loop_start = 0.0
+    slot.loop_end = 1.0
+    slot.root_note = note
+    slot.gba_bits = clampf(synth.params[GS_DAC_BITS], 4.0, 16.0)
+    slot.gba_rate = clampf(synth.params[GS_DAC_RATE], 8000.0, 32768.0)
+    slot.gain = 1.0
+    slot.reverse = false
+    slot.normalize()
+}
+
+/// Renders an isolated offline WAV export of the GBA Noise Synth (ready for Godot 4 or GBA ROM!).
+pub fn render_gba_synth_to_wav(src: GbaNoiseSynth, sr: u32, stereo: bool, midi_note: u32) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { 32768u32 } else { sr }
+    let rate_f = rate.to_f32()
+    let synth = src.dup_clean()
+    let note = if midi_note >= 24u32 && midi_note <= 108u32 { midi_note.to_f32() } else { synth.params[GS_BASE_NOTE] }
+    synth.trigger_oneshot(note, rate_f)
+
+    let dur_ms = clampf(synth.params[GS_BAKE_MS], 80.0, 2400.0) + 90.0
+    let frames_raw = (dur_ms * 0.001 * rate_f).to_u64()
+    let frames = if frames_raw < 512 { 512 } else if frames_raw > rate.to_u64() * 6 { rate.to_u64() * 6 } else { frames_raw }
+    let pcm: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    let tail_samps: u64 = (rate / 300u32).to_u64()
+    for i in 0..frames {
+        let (l, r) = synth.step_frame(rate_f)
+        let fade: f32 = if i + tail_samps >= frames && tail_samps > 0 {
+            (frames - i).to_f32() / tail_samps.to_f32()
+        } else {
+            1.0
+        }
+        pcm[i * 2] = l * fade
+        pcm[i * 2 + 1] = r * fade
+    }
+    encode_wav_pcm16(pcm, rate, stereo, false)
+}

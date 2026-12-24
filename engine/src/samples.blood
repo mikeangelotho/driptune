@@ -1,0 +1,492 @@
+/// Pure-Blood Game Boy Advance 8-Bit Direct Sound (DMA) User Sample Bank & Sampler Engine.
+/// Supports 8 user sample slots (up to 65,536 samples each), WAV/PCM import, SFX & Patchbay bouncing,
+/// procedural GBA starter sample generation, trim/loop/normalize/reverse, chromatic playback, and WAV export.
+namespace suborbitals_synth
+
+pub const MAX_USER_SAMPLES: u64 = 8
+pub const MAX_SAMPLE_LEN: u64 = 65536
+
+pub struct SampleSlot {
+    active: bool
+    pcm: Vec<f32>
+    sample_rate: f32
+    trim_start: f32
+    trim_end: f32
+    loop_enabled: bool
+    loop_start: f32
+    loop_end: f32
+    root_note: f32
+    gba_bits: f32
+    gba_rate: f32
+    gain: f32
+    reverse: bool
+}
+
+pub fn SampleSlot.empty() -> SampleSlot {
+    let buf: Vec<f32> = []
+    SampleSlot {
+        active: false
+        pcm: buf
+        sample_rate: 22050.0
+        trim_start: 0.0
+        trim_end: 1.0
+        loop_enabled: false
+        loop_start: 0.0
+        loop_end: 1.0
+        root_note: 60.0
+        gba_bits: 8.0
+        gba_rate: 22050.0
+        gain: 1.0
+        reverse: false
+    }
+}
+
+pub fn SampleSlot.clear(mut s: SampleSlot) {
+    let empty_buf: Vec<f32> = []
+    s.active = false
+    s.pcm = empty_buf
+    s.trim_start = 0.0
+    s.trim_end = 1.0
+    s.loop_enabled = false
+    s.loop_start = 0.0
+    s.loop_end = 1.0
+    s.root_note = 60.0
+    s.gba_bits = 8.0
+    s.gba_rate = 22050.0
+    s.gain = 1.0
+    s.reverse = false
+}
+
+/// Loads arbitrary mono f32 PCM into the slot, automatically downsampling cleanly if longer than MAX_SAMPLE_LEN.
+pub fn SampleSlot.load_pcm(mut s: SampleSlot, src: [f32], src_sr: f32) {
+    let sr = clampf(src_sr, 8000.0, 96000.0)
+    let src_len = src.len()
+    if src_len == 0 {
+        s.clear()
+        return
+    }
+    if src_len <= MAX_SAMPLE_LEN {
+        let buf: Vec<f32> = Vec.filled(src_len, 0.0)
+        for i in 0..src_len {
+            buf[i] = clampf(src[i], -1.0, 1.0)
+        }
+        s.pcm = buf
+        s.sample_rate = sr
+    } else {
+        let ratio = src_len.to_f64() / MAX_SAMPLE_LEN.to_f64()
+        let buf: Vec<f32> = Vec.filled(MAX_SAMPLE_LEN, 0.0)
+        for i in 0..MAX_SAMPLE_LEN {
+            let pos = i.to_f64() * ratio
+            let i0 = pos.to_u64()
+            let i1 = if i0 + 1 < src_len { i0 + 1 } else { src_len - 1 }
+            let frac = (pos - i0.to_f64()).to_f32()
+            buf[i] = clampf(src[i0] + (src[i1] - src[i0]) * frac, -1.0, 1.0)
+        }
+        s.pcm = buf
+        s.sample_rate = clampf((sr.to_f64() / ratio).to_f32(), 8000.0, 48000.0)
+    }
+    s.active = true
+    s.trim_start = 0.0
+    s.trim_end = 1.0
+    s.loop_start = 0.0
+    s.loop_end = 1.0
+    s.reverse = false
+    s.gain = 1.0
+}
+
+pub fn SampleSlot.normalize(mut s: SampleSlot) {
+    let n = s.pcm.len()
+    if !s.active || n == 0 { return }
+    let peak: f32 = 0.0
+    for i in 0..n {
+        let a = std.f32.abs(s.pcm[i])
+        if a > peak { peak = a }
+    }
+    if peak > 0.0005 {
+        let scale = 0.94 / peak
+        for i in 0..n {
+            s.pcm[i] = clampf(s.pcm[i] * scale, -1.0, 1.0)
+        }
+    }
+}
+
+pub fn SampleSlot.reverse_pcm(mut s: SampleSlot) {
+    let n = s.pcm.len()
+    if !s.active || n < 2 { return }
+    let half = n / 2
+    for i in 0..half {
+        let j = n - 1 - i
+        let tmp = s.pcm[i]
+        s.pcm[i] = s.pcm[j]
+        s.pcm[j] = tmp
+    }
+}
+
+pub fn SampleSlot.crop_to_trim(mut s: SampleSlot) {
+    let n = s.pcm.len()
+    if !s.active || n < 16 { return }
+    let start = clampf(s.trim_start, 0.0, 0.98)
+    let end = clampf(s.trim_end, start + 0.01, 1.0)
+    let i0 = (start * n.to_f32()).to_u64()
+    let i1_raw = (end * n.to_f32()).to_u64()
+    let i1 = if i1_raw <= i0 + 8 { if i0 + 8 <= n { i0 + 8 } else { n } } else if i1_raw > n { n } else { i1_raw }
+    let new_len = i1 - i0
+    if new_len < 8 { return }
+    let buf: Vec<f32> = Vec.filled(new_len, 0.0)
+    for i in 0..new_len {
+        buf[i] = s.pcm[i0 + i]
+    }
+    s.pcm = buf
+    s.trim_start = 0.0
+    s.trim_end = 1.0
+    s.loop_start = 0.0
+    s.loop_end = 1.0
+}
+
+pub fn SampleSlot.set_param(mut s: SampleSlot, param_id: u32, value: f32) {
+    if !std.f32.is_finite(value) { return }
+    match param_id {
+        0u32 => {
+            s.trim_start = clampf(value, 0.0, 0.97)
+            if s.trim_end < s.trim_start + 0.02 { s.trim_end = clampf(s.trim_start + 0.02, 0.02, 1.0) }
+        }
+        1u32 => {
+            s.trim_end = clampf(value, 0.03, 1.0)
+            if s.trim_start > s.trim_end - 0.02 { s.trim_start = clampf(s.trim_end - 0.02, 0.0, 0.98) }
+        }
+        2u32 => s.loop_enabled = value > 0.5
+        3u32 => {
+            s.loop_start = clampf(value, 0.0, 0.97)
+            if s.loop_end < s.loop_start + 0.02 { s.loop_end = clampf(s.loop_start + 0.02, 0.02, 1.0) }
+        }
+        4u32 => {
+            s.loop_end = clampf(value, 0.03, 1.0)
+            if s.loop_start > s.loop_end - 0.02 { s.loop_start = clampf(s.loop_end - 0.02, 0.0, 0.98) }
+        }
+        5u32 => s.root_note = clampf(value, 24.0, 96.0)
+        6u32 => s.gba_bits = clampf(value, 3.0, 16.0)
+        7u32 => s.gba_rate = clampf(value, 4000.0, 44100.0)
+        8u32 => s.gain = clampf(value, 0.05, 2.0)
+        9u32 => s.reverse = value > 0.5
+        _ => ()
+    }
+}
+
+/// Lightweight Copy playback cursor for playing any `SampleSlot` chromatically with trim, loop, and GBA DAC crunch.
+@derive(Copy)
+pub struct SamplePlayer {
+    active: bool = false
+    pos: f32 = 0.0
+    hold_acc: f32 = 1.0
+    held: f32 = 0.0
+    env: f32 = 0.0
+}
+
+pub fn SamplePlayer.new() -> SamplePlayer {
+    SamplePlayer {}
+}
+
+pub fn SamplePlayer.trigger(mut p: SamplePlayer, slot: SampleSlot) {
+    let n = slot.pcm.len()
+    if !slot.active || n < 2 {
+        p.active = false
+        return
+    }
+    let nf = (n - 1).to_f32()
+    let start_idx = clampf(slot.trim_start, 0.0, 0.98) * nf
+    let end_idx = clampf(slot.trim_end, 0.02, 1.0) * nf
+    p.pos = if slot.reverse { end_idx } else { start_idx }
+    p.active = true
+    p.env = 1.0
+    p.hold_acc = 1.0
+    p.held = 0.0
+}
+
+pub fn SamplePlayer.step(mut p: SamplePlayer, slot: SampleSlot, note_midi: f32, gate: bool, sr: f32) -> f32 {
+    if !p.active || !slot.active || slot.pcm.len() < 2 { return 0.0 }
+    let n = slot.pcm.len()
+    let nf = (n - 1).to_f32()
+    let start_idx = clampf(slot.trim_start, 0.0, 0.98) * nf
+    let end_idx = clampf(slot.trim_end, start_idx / nf + 0.01, 1.0) * nf
+    let l_start = clampf(slot.loop_start, slot.trim_start, 0.98) * nf
+    let l_end_raw = clampf(slot.loop_end, 0.02, slot.trim_end) * nf
+    let l_end = if l_end_raw <= l_start + 4.0 { end_idx } else { l_end_raw }
+
+    let pitch_mul = std.f32.exp2(clampf(note_midi - slot.root_note, -36.0, 36.0) * (1.0 / 12.0))
+    let step_inc = (slot.sample_rate / clampf(sr, 8000.0, 96000.0)) * pitch_mul
+
+    let clamped_pos = clampf(p.pos, 0.0, nf)
+    let i0 = clamped_pos.to_u64()
+    let i1 = if i0 + 1 < n { i0 + 1 } else { i0 }
+    let frac = clamped_pos - i0.to_f32()
+    let raw = (slot.pcm[i0] + (slot.pcm[i1] - slot.pcm[i0]) * frac) * slot.gain
+
+    if slot.reverse {
+        p.pos = p.pos - step_inc
+        if slot.loop_enabled && gate {
+            if p.pos <= l_start {
+                p.pos = l_end
+            }
+        } else if p.pos < start_idx {
+            p.active = false
+        }
+    } else {
+        p.pos = p.pos + step_inc
+        if slot.loop_enabled && gate {
+            if p.pos >= l_end {
+                p.pos = l_start
+            }
+        } else if p.pos > end_idx {
+            p.active = false
+        }
+    }
+
+    // Smooth release when key released on a looping sample (one-shots play naturally to trim_end!)
+    if slot.loop_enabled && !gate {
+        let rel = exp_coeff_ms(35.0, sr)
+        p.env = flush_denorm(p.env * (1.0 - rel))
+        if p.env < 0.001 {
+            p.active = false
+            return 0.0
+        }
+    }
+
+    let sig = soft_clip(raw) * p.env
+    let rate = clampf(slot.gba_rate, 4000.0, sr)
+    if rate < sr - 150.0 {
+        p.hold_acc = p.hold_acc + rate / sr
+        if p.hold_acc >= 1.0 {
+            p.hold_acc = p.hold_acc - std.f32.floor(p.hold_acc)
+            p.held = quantize_bits(sig, slot.gba_bits)
+        }
+        p.held
+    } else {
+        quantize_bits(sig, slot.gba_bits)
+    }
+}
+
+/// Generates a procedural GBA 8-bit sample directly into `slot`:
+/// 0=Kick, 1=Snare, 2=Hi-Hat, 3=Sub Bass, 4=FM Space Bell, 5=Retro Brass, 6=Laser Zap, 7=Explosion.
+pub fn generate_gba_sample(mut slot: SampleSlot, kind: u32) {
+    let sr: f32 = 22050.0
+    let k = kind % 8u32
+    if k == 6u32 || k == 7u32 {
+        let sfx_id = if k == 6u32 { 0u32 } else { 2u32 }
+        bounce_sfx_to_sample(sfx_preset(sfx_id), mut slot)
+        return
+    }
+    let dur_s: f32 = match k {
+        0u32 => 0.36
+        1u32 => 0.30
+        2u32 => 0.16
+        3u32 => 0.55
+        4u32 => 0.75
+        _ => 0.65
+    }
+    let len = (dur_s * sr).to_u64()
+    let buf: Vec<f32> = Vec.filled(len, 0.0)
+    let dma = DirectPcmOsc.new()
+    dma.trigger()
+    let base_note: f32 = match k {
+        0u32 => 36.0
+        1u32 => 52.0
+        2u32 => 68.0
+        3u32 => 38.0
+        4u32 => 60.0
+        _ => 60.0
+    }
+    let hz = midi_to_hz(base_note)
+    let tone: f32 = match k {
+        0u32 => 0.52
+        1u32 => 0.65
+        2u32 => 0.72
+        3u32 => 0.45
+        4u32 => 0.60
+        _ => 0.58
+    }
+    let decay_ms: f32 = dur_s * 720.0
+    let gate_off = len * 7 / 10
+    for i in 0..len {
+        let gate = i < gate_off
+        let s = dma.step(k, hz, tone, decay_ms, 2u32, gate, sr)
+        let tail: u64 = 180
+        let fade: f32 = if i + tail >= len { (len - i).to_f32() / tail.to_f32() } else { 1.0 }
+        buf[i] = s * fade
+    }
+    slot.pcm = buf
+    slot.sample_rate = sr
+    slot.active = true
+    slot.trim_start = 0.0
+    slot.trim_end = 1.0
+    slot.loop_enabled = false
+    slot.loop_start = 0.0
+    slot.loop_end = 1.0
+    slot.root_note = 60.0
+    slot.gba_bits = 8.0
+    slot.gba_rate = 16384.0
+    slot.gain = 1.0
+    slot.reverse = false
+    slot.normalize()
+}
+
+/// Renders the current SFX Lab patch straight into a playable GBA Sample Slot.
+pub fn bounce_sfx_to_sample(params: SfxParams, mut slot: SampleSlot) {
+    let sr: f32 = 22050.0
+    let sfx = SfxEngine.new()
+    sfx.params = params
+    sfx.trigger(sr)
+    let dur_ms = clampf(params.duration_ms, 60.0, 2400.0) + 60.0
+    let raw_len = (dur_ms * 0.001 * sr).to_u64()
+    let len = if raw_len < 512 { 512 } else if raw_len > MAX_SAMPLE_LEN { MAX_SAMPLE_LEN } else { raw_len }
+    let buf: Vec<f32> = Vec.filled(len, 0.0)
+    for i in 0..len {
+        let (l, r) = sfx.step_frame(sr)
+        let tail: u64 = 120
+        let fade: f32 = if i + tail >= len { (len - i).to_f32() / tail.to_f32() } else { 1.0 }
+        buf[i] = (l + r) * 0.5 * fade
+    }
+    slot.pcm = buf
+    slot.sample_rate = sr
+    slot.active = true
+    slot.trim_start = 0.0
+    slot.trim_end = 1.0
+    slot.loop_enabled = false
+    slot.loop_start = 0.0
+    slot.loop_end = 1.0
+    slot.root_note = 60.0
+    slot.gba_bits = clampf(params.crush_bits, 4.0, 16.0)
+    slot.gba_rate = clampf(params.crush_rate, 8000.0, 32768.0)
+    slot.gain = 1.0
+    slot.reverse = false
+    slot.normalize()
+}
+
+/// Renders a playable note from the current Modular Patchbay straight into a GBA Sample Slot!
+pub fn bounce_rack_to_sample(rack_src: ModularRack, samples_ref: SampleBank, midi_note: f32, bpm: f32, mut slot: SampleSlot) {
+    let sr: f32 = 22050.0
+    let rack = rack_src.clone()
+    let note = clampf(midi_note, 24.0, 96.0)
+    let len: u64 = 28000 // ~1.27 seconds
+    let gate_off: u64 = 19000
+    let buf: Vec<f32> = Vec.filled(len, 0.0)
+    for i in 0..len {
+        let gate = i < gate_off
+        let (l, r) = rack.step_frame(note, gate, 0.92, bpm, false, samples_ref, sr)
+        let tail: u64 = 220
+        let fade: f32 = if i + tail >= len { (len - i).to_f32() / tail.to_f32() } else { 1.0 }
+        buf[i] = (l + r) * 0.5 * fade
+    }
+    slot.pcm = buf
+    slot.sample_rate = sr
+    slot.active = true
+    slot.trim_start = 0.0
+    slot.trim_end = 1.0
+    slot.loop_enabled = false
+    slot.loop_start = 0.0
+    slot.loop_end = 1.0
+    slot.root_note = note
+    slot.gba_bits = 8.0
+    slot.gba_rate = 22050.0
+    slot.gain = 1.0
+    slot.reverse = false
+    slot.normalize()
+}
+
+/// Renders a SampleSlot (respecting trim, reverse, GBA DAC crunch & gain) to a 16-bit RIFF/WAVE binary.
+pub fn render_sample_to_wav(slot: SampleSlot, sr: u32, stereo: bool, add_loop_chunk: bool) -> Vec<u8> {
+    let rate = if sr < 8000u32 || sr > 96000u32 { 32768u32 } else { sr }
+    let rate_f = rate.to_f32()
+    if !slot.active || slot.pcm.len() < 4 {
+        let silence: Vec<f32> = Vec.filled(512 * 2, 0.0)
+        return encode_wav_pcm16(silence, rate, stereo, false)
+    }
+    let frac_span = clampf(slot.trim_end - slot.trim_start, 0.02, 1.0)
+    let dur_s = (slot.pcm.len().to_f32() * frac_span) / clampf(slot.sample_rate, 8000.0, 96000.0)
+    let raw_frames = (dur_s * rate_f + 16.0).to_u64()
+    let frames = if raw_frames < 256 { 256 } else if raw_frames > rate.to_u64() * 8 { rate.to_u64() * 8 } else { raw_frames }
+    let pcm: Vec<f32> = Vec.filled(frames * 2, 0.0)
+
+    // Use a temporary non-looping copy for clean 1-shot region export (loop markers go into RIFF smpl!)
+    let tmp = SampleSlot {
+        active: slot.active
+        pcm: slot.pcm.clone()
+        sample_rate: slot.sample_rate
+        trim_start: slot.trim_start
+        trim_end: slot.trim_end
+        loop_enabled: false
+        loop_start: slot.loop_start
+        loop_end: slot.loop_end
+        root_note: slot.root_note
+        gba_bits: slot.gba_bits
+        gba_rate: slot.gba_rate
+        gain: slot.gain
+        reverse: slot.reverse
+    }
+    let player = SamplePlayer.new()
+    player.trigger(tmp)
+    for i in 0..frames {
+        let y = player.step(tmp, tmp.root_note, true, rate_f)
+        pcm[i * 2] = y
+        pcm[i * 2 + 1] = y
+    }
+    let rel_ls = clampf((slot.loop_start - slot.trim_start) / frac_span, 0.0, 0.98)
+    let rel_le = clampf((slot.loop_end - slot.trim_start) / frac_span, rel_ls + 0.01, 1.0)
+    let max_f = if frames > 1 { (frames - 1).to_f32() } else { 0.0 }
+    let ls_frame = (rel_ls * max_f).to_u32()
+    let le_frame = (rel_le * max_f).to_u32()
+    let unity = clampf(slot.root_note, 0.0, 127.0).to_u32()
+    encode_wav_pcm16_loop(pcm, rate, stereo, add_loop_chunk || slot.loop_enabled, unity, ls_frame, le_frame)
+}
+
+pub struct SampleBank {
+    slots: Vec<SampleSlot>
+    active_slot: u32
+    audition: SamplePlayer
+    audition_note: f32
+    audition_gate: bool
+    audition_vel: f32
+}
+
+pub fn SampleBank.new() -> SampleBank {
+    let slots: Vec<SampleSlot> = []
+    for _ in 0..MAX_USER_SAMPLES {
+        slots.push(SampleSlot.empty())
+    }
+    // Pre-populate 4 iconic GBA starter samples so users can play/edit immediately, leaving 4 open slots
+    let s0 = SampleSlot.empty()
+    generate_gba_sample(mut s0, 0u32) // GBA Kick
+    let s1 = SampleSlot.empty()
+    generate_gba_sample(mut s1, 1u32) // Orbital Snare
+    let s2 = SampleSlot.empty()
+    generate_gba_sample(mut s2, 4u32) // FM Space Bell
+    let s3 = SampleSlot.empty()
+    generate_gba_sample(mut s3, 5u32) // Retro Brass Stab
+    slots[0] = s0
+    slots[1] = s1
+    slots[2] = s2
+    slots[3] = s3
+
+    SampleBank {
+        slots: slots
+        active_slot: 0u32
+        audition: SamplePlayer.new()
+        audition_note: 60.0
+        audition_gate: false
+        audition_vel: 0.95
+    }
+}
+
+pub fn SampleBank.trigger_audition(mut b: SampleBank, slot_idx: u32, note: f32, vel: f32) {
+    let idx = (slot_idx % MAX_USER_SAMPLES.to_u32()).to_u64()
+    b.active_slot = idx.to_u32()
+    b.audition_note = clampf(note, 24.0, 108.0)
+    b.audition_vel = clampf(vel, 0.05, 1.25)
+    b.audition_gate = true
+    b.audition.trigger(b.slots[idx])
+}
+
+pub fn SampleBank.step_audition(mut b: SampleBank, sr: f32) -> f32 {
+    if !b.audition.active { return 0.0 }
+    let idx = (b.active_slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    b.audition.step(b.slots[idx], b.audition_note, b.audition_gate, sr) * b.audition_vel
+}

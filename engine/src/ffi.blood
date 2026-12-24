@@ -1,0 +1,947 @@
+/// WebAssembly / C-ABI `@export("synth_*")` boundary for the pure-Blood GBA synthesizer engine.
+/// Zero Wasm host imports. State handles live in `std.hot` opaque boxes.
+namespace suborbitals_synth
+
+@export("synth_create")
+pub fn synth_create(sample_rate: u32) -> u64 {
+    std.hot.box_new<SynthEngine>(SynthEngine.new(sample_rate))
+}
+
+@export("synth_destroy")
+pub fn synth_destroy(handle: u64) -> u32 {
+    if std.hot.try_box_drop<SynthEngine>(handle) { 1u32 } else { 0u32 }
+}
+
+@export("synth_render")
+pub fn synth_render(handle: u64, mut out_interleaved: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let len = out_interleaved.len()
+    e.render_block(mut out_interleaved[0u64..len])
+}
+
+@export("synth_panic")
+pub fn synth_panic(handle: u64) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.panic()
+}
+
+@export("synth_set_key_target")
+pub fn synth_set_key_target(handle: u64, target: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.set_key_target(target)
+}
+
+@export("synth_note_on")
+pub fn synth_note_on(handle: u64, note: f32, velocity: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.note_on(note, velocity)
+}
+
+@export("synth_note_off")
+pub fn synth_note_off(handle: u64, note: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.note_off(note)
+}
+
+@export("synth_set_master")
+pub fn synth_set_master(handle: u64, gain: f32, echo_mix: f32, gba_bits: f32, gba_rate: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.master_gain = clampf(gain, 0.0, 1.5)
+    e.seq.echo_mix = clampf(echo_mix, 0.0, 0.65)
+    e.seq.gba_bits = clampf(gba_bits, 4.0, 16.0)
+    e.seq.gba_rate = clampf(gba_rate, 6000.0, 44100.0)
+}
+
+@export("synth_set_workspace_mode")
+pub fn synth_set_workspace_mode(handle: u64, rack_audible: u32, seq_audible: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.rack_audible = rack_audible != 0u32
+    e.seq_audible = seq_audible != 0u32
+}
+
+// ── Modular Patchbay Exports ──────────────────────────────────────────────────────────────────
+
+@export("synth_rack_clear")
+pub fn synth_rack_clear(handle: u64) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.rack.clear()
+}
+
+@export("synth_rack_add_module")
+pub fn synth_rack_add_module(handle: u64, slot: u32, kind: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 255u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.rack.add_module_at(slot, kind)
+}
+
+@export("synth_rack_remove_module")
+pub fn synth_rack_remove_module(handle: u64, slot: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.remove_module(slot) { 1u32 } else { 0u32 }
+}
+
+@export("synth_rack_set_param")
+pub fn synth_rack_set_param(handle: u64, slot: u32, param_idx: u32, value: f32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.set_param(slot, param_idx, value) { 1u32 } else { 0u32 }
+}
+
+@export("synth_rack_set_wave_ram")
+pub fn synth_rack_set_wave_ram(handle: u64, slot: u32, step_idx: u32, val4: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.set_wave_ram(slot, step_idx, (val4 & 15u32).to_u8()) { 1u32 } else { 0u32 }
+}
+
+@export("synth_rack_wave_op")
+pub fn synth_rack_wave_op(handle: u64, slot: u32, op: u32, seed: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.apply_wave_op(slot, op, seed) { 1u32 } else { 0u32 }
+}
+
+@export("synth_read_live_levels")
+pub fn synth_read_live_levels(handle: u64, mut out_levels: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_levels.len() < 30 { return 0u32 }
+    for i in 0..MAX_MODULES {
+        out_levels[i] = e.rack.modules[i].live_level
+    }
+    if out_levels.len() >= 36 {
+        for t in 0..MAX_TRACKS {
+            out_levels[24 + t] = e.seq.tracks[t].live_l
+            out_levels[30 + t] = e.seq.tracks[t].live_r
+        }
+        return 36u32
+    }
+    for t in 0..MAX_TRACKS {
+        out_levels[24 + t] = e.seq.tracks[t].live_level
+    }
+    30u32
+}
+
+@export("synth_rack_connect")
+pub fn synth_rack_connect(
+    handle: u64,
+    src_mod: u32,
+    src_port: u32,
+    dst_mod: u32,
+    dst_port: u32,
+    amount: f32,
+) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 255u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.rack.connect(src_mod, src_port, dst_mod, dst_port, amount)
+}
+
+@export("synth_rack_disconnect")
+pub fn synth_rack_disconnect(handle: u64, cable_id: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.disconnect(cable_id) { 1u32 } else { 0u32 }
+}
+
+@export("synth_rack_disconnect_pair")
+pub fn synth_rack_disconnect_pair(
+    handle: u64,
+    src_mod: u32,
+    src_port: u32,
+    dst_mod: u32,
+    dst_port: u32,
+) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.rack.disconnect_pair(src_mod, src_port, dst_mod, dst_port) { 1u32 } else { 0u32 }
+}
+
+@export("synth_load_factory_patch")
+pub fn synth_load_factory_patch(handle: u64, preset_id: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    load_factory_patch(mut e.rack, preset_id)
+}
+
+@export("synth_load_init_patch")
+pub fn synth_load_init_patch(handle: u64) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    load_init_patch(mut e.rack)
+}
+
+/// Serializes all 24 module slots (10 floats each: active, kind, p0..p7 -> 240 floats)
+/// and all 64 cable slots (6 floats each: active, src_m, src_p, dst_m, dst_p, amt -> 384 floats).
+@export("synth_read_rack_state")
+pub fn synth_read_rack_state(handle: u64, mut out_mods: [f32], mut out_cables: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let mod_count: u32 = 0u32
+    if out_mods.len() >= MAX_MODULES * 10 {
+        for i in 0..MAX_MODULES {
+            let base = i * 10
+            let m = e.rack.modules[i]
+            out_mods[base] = if m.active { 1.0 } else { 0.0 }
+            out_mods[base + 1] = m.kind.to_f32()
+            for p in 0..MAX_PARAMS {
+                out_mods[base + 2 + p] = m.params[p]
+            }
+            if m.active { mod_count += 1u32 }
+        }
+    }
+    if out_cables.len() >= MAX_CABLES * 6 {
+        for i in 0..MAX_CABLES {
+            let base = i * 6
+            let c = e.rack.cables[i]
+            out_cables[base] = if c.active { 1.0 } else { 0.0 }
+            out_cables[base + 1] = c.src_mod.to_f32()
+            out_cables[base + 2] = c.src_port.to_f32()
+            out_cables[base + 3] = c.dst_mod.to_f32()
+            out_cables[base + 4] = c.dst_port.to_f32()
+            out_cables[base + 5] = c.amount
+        }
+    }
+    mod_count
+}
+
+@export("synth_read_wave_ram")
+pub fn synth_read_wave_ram(handle: u64, slot: u32, mut out_32: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = slot.to_u64()
+    if idx >= MAX_MODULES || out_32.len() < 32 { return 0u32 }
+    for i in 0..32 {
+        out_32[i] = e.rack.modules[idx].wave.ram[i]
+    }
+    32u32
+}
+
+// ── Sequencer & Song Composer Exports ─────────────────────────────────────────────────────────
+
+@export("synth_seq_set_transport")
+pub fn synth_seq_set_transport(
+    handle: u64,
+    playing: u32,
+    song_mode: u32,
+    loop_en: u32,
+    active_pat: u32,
+    step_count: u32,
+    bpm: f32,
+    swing: f32,
+) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let want_play = playing != 0u32
+    if want_play && !e.seq.playing {
+        e.seq.reset_playhead()
+    } else if !want_play && e.seq.playing {
+        e.seq.rack_gate = false
+        for t in 0..MAX_TRACKS {
+            e.seq.tracks[t].gate = false
+            e.seq.tracks[t].gate_samples_left = 0
+        }
+    }
+    e.seq.playing = want_play
+    e.seq.song_mode = song_mode != 0u32
+    e.seq.loop_enabled = loop_en != 0u32
+    e.seq.active_pattern = active_pat % MAX_PATTERNS.to_u32()
+    e.seq.step_count = if step_count < 4u32 { 4u32 } else if step_count > 32u32 { 32u32 } else { step_count }
+    e.seq.bpm = clampf(bpm, 40.0, 240.0)
+    e.seq.swing = clampf(swing, 0.0, 0.45)
+}
+
+@export("synth_seq_set_transport_ex")
+pub fn synth_seq_set_transport_ex(
+    handle: u64,
+    playing: u32,
+    reset_on_play: u32,
+    song_mode: u32,
+    loop_en: u32,
+    active_pat: u32,
+    step_count: u32,
+    bpm: f32,
+    swing: f32,
+    loop_start_bar: u32,
+    loop_end_bar: u32,
+) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.song_mode = song_mode != 0u32
+    e.seq.loop_enabled = loop_en != 0u32
+    e.seq.active_pattern = active_pat % MAX_PATTERNS.to_u32()
+    e.seq.step_count = if step_count < 4u32 { 4u32 } else if step_count > 32u32 { 32u32 } else { step_count }
+    e.seq.bpm = clampf(bpm, 40.0, 240.0)
+    e.seq.swing = clampf(swing, 0.0, 0.45)
+    e.seq.set_loop_range(loop_start_bar, loop_end_bar)
+    let want_play = playing != 0u32
+    if want_play && !e.seq.playing {
+        if reset_on_play != 0u32 {
+            e.seq.reset_playhead()
+        } else {
+            e.seq.step_sample_acc = 0.0
+        }
+    } else if !want_play && e.seq.playing {
+        e.seq.rack_gate = false
+        for t in 0..MAX_TRACKS {
+            e.seq.tracks[t].gate = false
+            e.seq.tracks[t].gate_samples_left = 0
+        }
+    }
+    e.seq.playing = want_play
+}
+
+@export("synth_seq_seek")
+pub fn synth_seq_seek(handle: u64, bar: u32, step: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.seek(bar, step)
+}
+
+@export("synth_seq_preview_step")
+pub fn synth_seq_preview_step(handle: u64, pat: u32, trk: u32, stp: u32, dur_ms: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.preview_step(e.samples, pat, trk, stp, dur_ms, e.sample_rate.to_f32())
+}
+
+@export("synth_seq_preview_note")
+pub fn synth_seq_preview_note(handle: u64, trk: u32, note: f32, vel: f32, dur_ms: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.preview_note(e.samples, trk, note, vel, dur_ms, e.sample_rate.to_f32())
+}
+
+@export("synth_seq_set_ch3_wave_ram")
+pub fn synth_seq_set_ch3_wave_ram(handle: u64, step_idx: u32, val4: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.seq.set_ch3_wave_ram(step_idx, (val4 & 15u32).to_u8()) { 1u32 } else { 0u32 }
+}
+
+@export("synth_seq_ch3_wave_op")
+pub fn synth_seq_ch3_wave_op(handle: u64, op: u32, seed: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if e.seq.apply_ch3_wave_op(op, seed) { 1u32 } else { 0u32 }
+}
+
+@export("synth_read_ch3_wave_ram")
+pub fn synth_read_ch3_wave_ram(handle: u64, mut out_32: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_32.len() < 32 { return 0u32 }
+    for i in 0..32 {
+        out_32[i] = e.seq.tracks[2].wave.ram[i]
+    }
+    32u32
+}
+
+@export("synth_seq_set_step")
+pub fn synth_seq_set_step(
+    handle: u64,
+    pat: u32,
+    trk: u32,
+    stp: u32,
+    active: u32,
+    note: u32,
+    vel: u32,
+    gate_steps: u32,
+    accent: u32,
+) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.set_step(
+        pat,
+        trk,
+        stp,
+        active != 0u32,
+        (note & 127u32).to_u8(),
+        (vel & 127u32).to_u8(),
+        (gate_steps & 15u32).to_u8(),
+        accent != 0u32,
+    )
+}
+
+@export("synth_seq_set_track_param")
+pub fn synth_seq_set_track_param(handle: u64, trk: u32, param: u32, value: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.set_track_param(trk, param, value)
+}
+
+@export("synth_seq_set_song_slot")
+pub fn synth_seq_set_song_slot(handle: u64, bar: u32, pat: u32, song_len: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if bar.to_u64() < MAX_SONG_BARS {
+        e.seq.song_order[bar.to_u64()] = (pat % MAX_PATTERNS.to_u32()).to_u8()
+    }
+    if song_len >= 1u32 && song_len <= MAX_SONG_BARS.to_u32() {
+        e.seq.song_len = song_len
+    }
+}
+
+@export("synth_seq_copy_pattern")
+pub fn synth_seq_copy_pattern(handle: u64, src: u32, dst: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.copy_pattern(src, dst)
+}
+
+@export("synth_seq_clear_pattern")
+pub fn synth_seq_clear_pattern(handle: u64, pat: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.clear_pattern(pat)
+}
+
+@export("synth_load_factory_song")
+pub fn synth_load_factory_song(handle: u64, song_id: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let was_playing = e.seq.playing
+    load_factory_song(mut e.seq, song_id)
+    e.seq.playing = was_playing
+}
+
+@export("synth_seq_new_blank_song")
+pub fn synth_seq_new_blank_song(handle: u64, bpm: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    load_blank_song(mut e.seq, bpm)
+}
+
+@export("synth_seq_set_step_fx")
+pub fn synth_seq_set_step_fx(handle: u64, pat: u32, trk: u32, stp: u32, fx_cmd: u32, fx_val: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.seq.set_step_fx(pat, trk, stp, (fx_cmd & 7u32).to_u8(), (fx_val & 255u32).to_u8())
+}
+
+@export("synth_seq_set_table_row")
+pub fn synth_seq_set_table_row(handle: u64, tid: u32, row: u32, vol: u32, transpose: i32, shape: u32, hop: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let tr_clamped = if transpose < -24i32 { -24i32 } else if transpose > 24i32 { 24i32 } else { transpose }
+    e.seq.set_table_row(tid, row, (vol & 255u32).to_u8(), tr_clamped.to_i8(), (shape & 255u32).to_u8(), (hop & 255u32).to_u8())
+}
+
+/// Reads all 4 LSDJ 16-step Tick Tables (`4 * 16 * 4 = 256` bytes: `[vol, transpose+24, shape, hop]`).
+@export("synth_read_tables")
+pub fn synth_read_tables(handle: u64, mut out_256: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_256.len() < 256 { return 0u32 }
+    let idx: u64 = 0
+    for ti in 0..MAX_TABLES {
+        for ri in 0..TABLE_ROWS {
+            let r = e.seq.tables[ti].rows[ri]
+            out_256[idx] = r.vol
+            out_256[idx + 1] = (r.transpose.to_i32() + 24i32).to_u8()
+            out_256[idx + 2] = r.shape
+            out_256[idx + 3] = r.hop
+            idx += 4
+        }
+    }
+    256u32
+}
+
+/// Writes `6 * 32 * 7 = 1344` bytes for pattern `pat`: `[active, note, vel, gate_steps, accent, fx_cmd, fx_val]`.
+@export("synth_read_pattern")
+pub fn synth_read_pattern(handle: u64, pat: u32, mut out_cells: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let need = MAX_TRACKS * MAX_STEPS * 7
+    if out_cells.len() < need { return 0u32 }
+    let idx: u64 = 0
+    for t in 0u32..MAX_TRACKS.to_u32() {
+        for s in 0u32..MAX_STEPS.to_u32() {
+            let c = e.seq.get_step(pat, t, s)
+            out_cells[idx] = if c.active { 1u8 } else { 0u8 }
+            out_cells[idx + 1] = c.note
+            out_cells[idx + 2] = c.velocity
+            out_cells[idx + 3] = c.gate_steps
+            out_cells[idx + 4] = if c.accent { 1u8 } else { 0u8 }
+            out_cells[idx + 5] = c.fx_cmd
+            out_cells[idx + 6] = c.fx_val
+            idx += 7
+        }
+    }
+    need.to_u32()
+}
+
+/// Writes song metadata (106 floats):
+/// `[0..7]`: bpm, swing, song_len, step_count, echo_mix, gba_bits, gba_rate, active_pattern
+/// `[8..39]`: song_order[0..31]
+/// `[40..105]`: 6 tracks x 11 floats (vol, pan, mute, solo, rack_link, p0, p1, p2, p3, p4, default_table)
+@export("synth_read_song_meta")
+pub fn synth_read_song_meta(handle: u64, mut out_meta: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_meta.len() < 106 { return 0u32 }
+    out_meta[0] = e.seq.bpm
+    out_meta[1] = e.seq.swing
+    out_meta[2] = e.seq.song_len.to_f32()
+    out_meta[3] = e.seq.step_count.to_f32()
+    out_meta[4] = e.seq.echo_mix
+    out_meta[5] = e.seq.gba_bits
+    out_meta[6] = e.seq.gba_rate
+    out_meta[7] = e.seq.active_pattern.to_f32()
+    for b in 0..MAX_SONG_BARS {
+        out_meta[8 + b] = e.seq.song_order[b].to_f32()
+    }
+    for t in 0..MAX_TRACKS {
+        let base = 40 + t * 11
+        let tr = e.seq.tracks[t]
+        out_meta[base] = tr.volume
+        out_meta[base + 1] = tr.pan
+        out_meta[base + 2] = if tr.mute { 1.0 } else { 0.0 }
+        out_meta[base + 3] = if tr.solo { 1.0 } else { 0.0 }
+        out_meta[base + 4] = if tr.rack_link { 1.0 } else { 0.0 }
+        out_meta[base + 5] = tr.p0
+        out_meta[base + 6] = tr.p1
+        out_meta[base + 7] = tr.p2
+        out_meta[base + 8] = tr.p3
+        out_meta[base + 9] = tr.p4
+        out_meta[base + 10] = if tr.default_table <= 3u8 { tr.default_table.to_f32() } else { -1.0 }
+    }
+    106u32
+}
+
+// ── SFX Lab Exports ───────────────────────────────────────────────────────────────────────────
+
+@export("synth_sfx_load_preset")
+pub fn synth_sfx_load_preset(handle: u64, preset_id: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.sfx.params = sfx_preset(preset_id)
+    e.sfx.trigger(e.sample_rate.to_f32())
+}
+
+@export("synth_sfx_set_param")
+pub fn synth_sfx_set_param(handle: u64, param_id: u32, value: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.sfx.set_param(param_id, value)
+}
+
+@export("synth_sfx_mutate")
+pub fn synth_sfx_mutate(handle: u64, seed: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.sfx.params = mutate_sfx_params(e.sfx.params, seed)
+    e.sfx.trigger(e.sample_rate.to_f32())
+}
+
+@export("synth_sfx_randomize")
+pub fn synth_sfx_randomize(handle: u64, seed: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.sfx.params = randomize_sfx_params(seed)
+    e.sfx.trigger(e.sample_rate.to_f32())
+}
+
+@export("synth_sfx_trigger")
+pub fn synth_sfx_trigger(handle: u64) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.sfx.trigger(e.sample_rate.to_f32())
+}
+
+@export("synth_sfx_send_to_rack")
+pub fn synth_sfx_send_to_rack(handle: u64) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    send_sfx_to_rack(e.sfx.params, mut e.rack)
+}
+
+@export("synth_sfx_read_params")
+pub fn synth_sfx_read_params(handle: u64, mut out_20: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_20.len() < 20 { return 0u32 }
+    let p = e.sfx.params
+    out_20[0] = p.osc_type.to_f32()
+    out_20[1] = p.duty.to_f32()
+    out_20[2] = p.wave_preset.to_f32()
+    out_20[3] = p.base_note
+    out_20[4] = p.sweep_st
+    out_20[5] = p.sweep_ms
+    out_20[6] = p.arp_mode.to_f32()
+    out_20[7] = p.arp_hz
+    out_20[8] = p.noise_mix
+    out_20[9] = if p.noise_metallic { 1.0 } else { 0.0 }
+    out_20[10] = p.noise_tone
+    out_20[11] = p.attack_ms
+    out_20[12] = p.decay_ms
+    out_20[13] = p.lfo_rate
+    out_20[14] = p.lfo_depth
+    out_20[15] = p.filter_hz
+    out_20[16] = p.crush_bits
+    out_20[17] = p.crush_rate
+    out_20[18] = p.duration_ms
+    out_20[19] = if p.stepped_4bit { 1.0 } else { 0.0 }
+    20u32
+}
+
+// ── Live Scope, Telemetry & WAV Export ────────────────────────────────────────────────────────
+
+@export("synth_read_scope")
+pub fn synth_read_scope(handle: u64, mut out_256: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let n = if out_256.len() < SCOPE_LEN { out_256.len() } else { SCOPE_LEN }
+    let start = e.scope_pos
+    for i in 0..n {
+        out_256[i] = e.scope[(start + i) & (SCOPE_LEN - 1)]
+    }
+    n.to_u32()
+}
+
+@export("synth_read_telemetry")
+pub fn synth_read_telemetry(handle: u64, mut out_16: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_16.len() < 12 { return 0u32 }
+    let mods: u32 = 0u32
+    for i in 0..MAX_MODULES { if e.rack.modules[i].active { mods += 1u32 } }
+    let cabs: u32 = 0u32
+    for i in 0..MAX_CABLES { if e.rack.cables[i].active { cabs += 1u32 } }
+    out_16[0] = e.peak_l
+    out_16[1] = e.peak_r
+    out_16[2] = e.seq.cur_step.to_f32()
+    out_16[3] = e.seq.cur_song_bar.to_f32()
+    out_16[4] = if e.seq.playing { 1.0 } else { 0.0 }
+    out_16[5] = if e.sfx.active { 1.0 } else { 0.0 }
+    out_16[6] = if e.key_gate { 1.0 } else { 0.0 }
+    out_16[7] = e.seq.bpm
+    out_16[8] = e.seq.active_pattern.to_f32()
+    out_16[9] = if e.seq.song_mode { 1.0 } else { 0.0 }
+    out_16[10] = mods.to_f32()
+    out_16[11] = cabs.to_f32()
+    if out_16.len() >= 16 {
+        let sfx_prog: f32 = if e.sfx.active {
+            let dur_s = clampf(e.sfx.params.duration_ms, 50.0, 2500.0) * 0.001
+            clampf(e.sfx.elapsed_s / dur_s, 0.0, 1.0)
+        } else {
+            -1.0
+        }
+        let s_idx = (e.samples.active_slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+        let s_len = e.samples.slots[s_idx].pcm.len()
+        let smp_prog: f32 = if e.samples.audition.active && s_len > 1 {
+            clampf(e.samples.audition.pos / (s_len - 1).to_f32(), 0.0, 1.0)
+        } else {
+            -1.0
+        }
+        out_16[12] = sfx_prog
+        out_16[13] = smp_prog
+        out_16[14] = if e.samples.audition.active { 1.0 } else { 0.0 }
+        out_16[15] = e.key_target.to_f32()
+        if out_16.len() >= 24 {
+            let play_pat = e.seq.playing_pattern_idx()
+            let step_prog: f32 = if e.seq.playing && e.seq.last_step_samps > 1.0 {
+                clampf((e.seq.step_sample_acc / e.seq.last_step_samps).to_f32(), 0.0, 1.0)
+            } else {
+                0.0
+            }
+            let focus_trk = if e.key_target >= 1u32 && e.key_target <= 6u32 { (e.key_target - 1u32).to_u64() } else { 0u64 }
+            let tbl_row: f32 = if e.seq.tracks[focus_trk].table_id < MAX_TABLES.to_u8() {
+                e.seq.tracks[focus_trk].table_row.to_f32()
+            } else {
+                -1.0
+            }
+            out_16[16] = play_pat.to_f32()
+            out_16[17] = step_prog
+            out_16[18] = e.raw_peak_l
+            out_16[19] = e.raw_peak_r
+            out_16[20] = tbl_row
+            out_16[21] = e.seq.loop_start_bar.to_f32()
+            out_16[22] = e.seq.loop_end_bar.to_f32()
+            out_16[23] = e.seq.rack_linked_track().to_f32()
+            return 24u32
+        }
+        return 16u32
+    }
+    12u32
+}
+
+@export("synth_prepare_wav")
+pub fn synth_prepare_wav(
+    handle: u64,
+    export_mode: u32,
+    sample_rate: u32,
+    stereo: u32,
+    loop_chunk: u32,
+    note_or_arg: u32,
+) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.prepare_wav(export_mode, sample_rate, stereo != 0u32, loop_chunk != 0u32, note_or_arg)
+}
+
+@export("synth_read_wav")
+pub fn synth_read_wav(handle: u64, mut out_bytes: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let n = if out_bytes.len() < e.last_wav.len() { out_bytes.len() } else { e.last_wav.len() }
+    for i in 0..n {
+        out_bytes[i] = e.last_wav[i]
+    }
+    n.to_u32()
+}
+
+// ── 8-Bit GBA User Sample Bank Exports ────────────────────────────────────────────────────────
+
+@export("synth_sample_set_active")
+pub fn synth_sample_set_active(handle: u64, slot: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.samples.active_slot = slot % MAX_USER_SAMPLES.to_u32()
+}
+
+@export("synth_sample_load_pcm")
+pub fn synth_sample_load_pcm(handle: u64, slot: u32, pcm: [f32], src_sr: f32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    e.samples.slots[idx].load_pcm(pcm, src_sr)
+    e.samples.slots[idx].pcm.len().to_u32()
+}
+
+@export("synth_sample_generate")
+pub fn synth_sample_generate(handle: u64, slot: u32, kind: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = SampleSlot.empty()
+    generate_gba_sample(mut s, kind)
+    let len = s.pcm.len().to_u32()
+    e.samples.slots[idx] = s
+    len
+}
+
+@export("synth_sample_bounce_sfx")
+pub fn synth_sample_bounce_sfx(handle: u64, slot: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = SampleSlot.empty()
+    bounce_sfx_to_sample(e.sfx.params, mut s)
+    let len = s.pcm.len().to_u32()
+    e.samples.slots[idx] = s
+    len
+}
+
+@export("synth_sample_bounce_rack")
+pub fn synth_sample_bounce_rack(handle: u64, slot: u32, midi_note: f32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = SampleSlot.empty()
+    bounce_rack_to_sample(e.rack, e.samples, midi_note, e.seq.bpm, mut s)
+    let len = s.pcm.len().to_u32()
+    e.samples.slots[idx] = s
+    len
+}
+
+@export("synth_sample_set_param")
+pub fn synth_sample_set_param(handle: u64, slot: u32, param_id: u32, value: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    e.samples.slots[idx].set_param(param_id, value)
+}
+
+@export("synth_sample_process")
+pub fn synth_sample_process(handle: u64, slot: u32, op: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    match op {
+        0u32 => e.samples.slots[idx].normalize()
+        1u32 => e.samples.slots[idx].reverse_pcm()
+        2u32 => e.samples.slots[idx].crop_to_trim()
+        _ => e.samples.slots[idx].clear()
+    }
+    e.samples.slots[idx].pcm.len().to_u32()
+}
+
+@export("synth_sample_trigger")
+pub fn synth_sample_trigger(handle: u64, slot: u32, note: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.samples.trigger_audition(slot, note, 0.95)
+}
+
+/// Writes 8 x 13 = 104 floats of metadata for all 8 GBA User Sample Slots:
+/// [active, len, sr, trim_start, trim_end, loop_en, loop_start, loop_end, root_note, gba_bits, gba_rate, gain, reverse]
+@export("synth_sample_read_meta")
+pub fn synth_sample_read_meta(handle: u64, mut out_104: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_104.len() < MAX_USER_SAMPLES * 13 { return 0u32 }
+    for i in 0..MAX_USER_SAMPLES {
+        let b = i * 13
+        let s = e.samples.slots[i]
+        out_104[b] = if s.active { 1.0 } else { 0.0 }
+        out_104[b + 1] = s.pcm.len().to_f32()
+        out_104[b + 2] = s.sample_rate
+        out_104[b + 3] = s.trim_start
+        out_104[b + 4] = s.trim_end
+        out_104[b + 5] = if s.loop_enabled { 1.0 } else { 0.0 }
+        out_104[b + 6] = s.loop_start
+        out_104[b + 7] = s.loop_end
+        out_104[b + 8] = s.root_note
+        out_104[b + 9] = s.gba_bits
+        out_104[b + 10] = s.gba_rate
+        out_104[b + 11] = s.gain
+        out_104[b + 12] = if s.reverse { 1.0 } else { 0.0 }
+    }
+    (MAX_USER_SAMPLES * 13).to_u32()
+}
+
+/// Downsamples the requested sample slot into signed peak bins for waveform display.
+@export("synth_sample_read_preview")
+pub fn synth_sample_read_preview(handle: u64, slot: u32, mut out_bins: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = e.samples.slots[idx]
+    let bins = out_bins.len()
+    if !s.active || s.pcm.len() == 0 || bins == 0 {
+        for i in 0..bins { out_bins[i] = 0.0 }
+        return 0u32
+    }
+    let n = s.pcm.len()
+    for i in 0..bins {
+        let a = (i * n) / bins
+        let b_raw = ((i + 1) * n) / bins
+        let b = if b_raw <= a { if a + 1 <= n { a + 1 } else { n } } else if b_raw > n { n } else { b_raw }
+        let peak: f32 = 0.0
+        for j in a..b {
+            let v = s.pcm[j]
+            if std.f32.abs(v) > std.f32.abs(peak) { peak = v }
+        }
+        out_bins[i] = peak
+    }
+    bins.to_u32()
+}
+
+/// Copies raw PCM samples out of a slot for lossless project JSON serialization.
+@export("synth_sample_read_pcm")
+pub fn synth_sample_read_pcm(handle: u64, slot: u32, mut out_pcm: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = e.samples.slots[idx]
+    let n = if out_pcm.len() < s.pcm.len() { out_pcm.len() } else { s.pcm.len() }
+    for i in 0..n {
+        out_pcm[i] = s.pcm[i]
+    }
+    n.to_u32()
+}
+
+// ── Dedicated GBA Hardware Noise & Sound Synthesizer Exports ──────────────────────────────────
+
+@export("synth_gba_load_preset")
+pub fn synth_gba_load_preset(handle: u64, preset_id: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.load_preset(preset_id)
+}
+
+@export("synth_gba_set_param")
+pub fn synth_gba_set_param(handle: u64, param_id: u32, value: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.set_param(param_id, value)
+}
+
+@export("synth_gba_read_params")
+pub fn synth_gba_read_params(handle: u64, mut out_38: [f32]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_38.len() < GBA_SYNTH_PARAMS { return 0u32 }
+    for i in 0..GBA_SYNTH_PARAMS {
+        out_38[i] = e.gba_synth.params[i]
+    }
+    GBA_SYNTH_PARAMS.to_u32()
+}
+
+@export("synth_gba_set_wave_ram")
+pub fn synth_gba_set_wave_ram(handle: u64, step_idx: u32, val4: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if step_idx >= 32u32 { return 0u32 }
+    e.gba_synth.wave.set_sample(step_idx.to_u64(), (val4 & 15u32).to_u8())
+    1u32
+}
+
+@export("synth_gba_wave_op")
+pub fn synth_gba_wave_op(handle: u64, op: u32, seed: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.wave.apply_op(op, seed)
+    1u32
+}
+
+@export("synth_gba_read_wave_ram")
+pub fn synth_gba_read_wave_ram(handle: u64, mut out_32: [u8]) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    if out_32.len() < 32 { return 0u32 }
+    for i in 0..32 {
+        out_32[i] = e.gba_synth.wave.ram[i]
+    }
+    32u32
+}
+
+@export("synth_gba_trigger")
+pub fn synth_gba_trigger(handle: u64, note: f32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.trigger_oneshot(note, e.sample_rate.to_f32())
+}
+
+@export("synth_gba_set_hold")
+pub fn synth_gba_set_hold(handle: u64, on: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.set_hold(on)
+}
+
+@export("synth_gba_mutate")
+pub fn synth_gba_mutate(handle: u64, seed: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.params = mutate_gba_synth_params(e.gba_synth.params, seed)
+}
+
+@export("synth_gba_randomize")
+pub fn synth_gba_randomize(handle: u64, seed: u32) {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    e.gba_synth.params = randomize_gba_synth_params(seed)
+    e.gba_synth.wave.load_preset(e.gba_synth.params[GS_WAVE_PRESET].to_u32())
+}
+
+@export("synth_gba_bounce_sample")
+pub fn synth_gba_bounce_sample(handle: u64, slot: u32) -> u32 {
+    let .Some(e) = std.hot.try_box_take<SynthEngine>(handle) else { return 0u32 }
+    defer { std.hot.box_put<SynthEngine>(handle, move e) }
+    let idx = (slot % MAX_USER_SAMPLES.to_u32()).to_u64()
+    let s = SampleSlot.empty()
+    bounce_gba_synth_to_sample(e.gba_synth, mut s)
+    let len = s.pcm.len().to_u32()
+    e.samples.slots[idx] = s
+    len
+}
